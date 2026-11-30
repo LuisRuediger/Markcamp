@@ -7,17 +7,17 @@ import type { HeadingPort } from '../../core/ports'
 // only while on, the map is mounted, the page is visible and the screen is in portrait.
 //
 // The heading never goes through React state: deviceorientation fires tens of times a second.
-// It goes to subscribers (the rose, the cone), at most once per animation frame and only when
-// it moved by 1° or more. Like the position, it is never stored or logged.
+// It goes to subscribers (the cone), at most once per animation frame and only when it moved
+// by 1° or more. Like the position, it is never stored or logged.
 
 /** No heading this long after listening starts: this device has no compass (W7). */
 const NO_HEADING_MS = 3000
-/** A smaller move is not delivered: the rose and the cone would only shiver. */
+/** A smaller move is not delivered: the cone would only shiver. */
 const MIN_DELIVERED_MOVE_DEG = 1
 
 export type CompassNotice = 'compassDenied' | 'compassMissing' | 'compassLandscape'
 
-/** True headings for the rose and the cone, one object per listening period. */
+/** True headings for the cone, one object per listening period. */
 export interface HeadingSource {
   /** The listener gets every delivered true heading. Returns an unsubscribe function. */
   subscribe(listener: (trueDeg: number) => void): () => void
@@ -128,7 +128,7 @@ export function useCompass({ heading, on, onChange, onNotice, declinationAt, cen
       if (delivered !== null && headingDelta(next, delivered) < MIN_DELIVERED_MOVE_DEG) return
       delivered = next
       if (!published) {
-        // The only render of the period: the rose and the cone subscribe now.
+        // The only render of the period: the cone subscribes now.
         published = true
         setSource(period)
       }

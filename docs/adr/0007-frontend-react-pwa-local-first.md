@@ -5,6 +5,7 @@
 - **Deciders:** Luis
 - **Amended:** 2026-11-24 (map session: tile provider, map tiles cached as the user views them, satellite online only, compass without map rotation, Leaflet without a React wrapper)
 - **Amended:** 2026-11-27 (compass: true north from the World Magnetic Model; portrait only)
+- **Amended:** 2026-11-30 (compass rose no longer turns: one frame of reference on the map)
 
 ## Context
 
@@ -125,7 +126,7 @@ Constraints:
 10. **The map uses Leaflet, north up, driven directly from React** (one component owns
     the map instance; no React wrapper such as react-leaflet). The map never rotates;
     the compass is a control that turns with the device and marks east (bait entrances
-    face sunrise), so Leaflet needs no rotation plugin. *Amendment (map session):*
+    face sunrise) [since slice F4-5b the rose no longer turns with the device: see its amendment below], so Leaflet needs no rotation plugin. *Amendment (map session):*
     - **Street/terrain layer: Thunderforest "Landscape"** (free plan, API key in the
       frontend build, not a secret). Its terms allow keeping tiles on the device for
       offline use, beyond their HTTP expiry; they forbid pre-downloading an area on the
@@ -149,6 +150,13 @@ Constraints:
       before then; past it, the model is extrapolated). **They work only in portrait**:
       Safari reports the heading of the device's top edge and gives no usable screen
       angle, and the screen cannot be locked to portrait in iOS Safari.
+    - *Amendment (compass rose, slice F4-5b):* **the compass rose no longer turns**:
+      it stays north-up like the map, with east marked, and the button only turns the
+      heading cone on and off. On the device (2026-11-30), a rose turning with the phone
+      next to a cone turning on a north-up map showed two frames of reference at once
+      (facing south, the cone pointed down and the rose showed S at the top). Everything
+      on the map now uses the map's frame. Revisit with a heading-up (rotating) map, which
+      needs a map library that rotates.
     Revisit when the app is sold (both providers' plans and terms), or when "download
     this area" is needed (paid plan, or self-hosted OpenStreetMap vector tiles).
 11. **The app requests persistent storage** (`navigator.storage.persist()`) and

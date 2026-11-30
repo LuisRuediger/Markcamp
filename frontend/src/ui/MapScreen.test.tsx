@@ -389,7 +389,7 @@ describe('the compass (slice F4-5)', () => {
     await shown()
 
     expect(compassButton().getAttribute('aria-pressed')).toBe('false')
-    expect(rose().getAttribute('transform')).toBe('rotate(0 18 18)')
+    expect(rose().getAttribute('transform')).toBeNull()
   })
 
   test('a tap calls enable(); granted: pressed, listening', async () => {
@@ -502,15 +502,19 @@ describe('the compass (slice F4-5)', () => {
     expect(lastProps()?.heading).toBeNull()
   })
 
-  test('244 magnetic at Blumenau: the rose turns by minus the true heading; off: N up again', async () => {
-    await delivering(244)
-    const expected = trueHeading(244, declinationDeg(-26.92, -49.07, new Date()))
+  test('244 magnetic at Blumenau: the rose stays north-up while the cone gets the heading', async () => {
+    const rendered = await delivering(244)
 
-    const match = /^rotate\((-?[\d.]+) 18 18\)$/.exec(rose().getAttribute('transform') ?? '')
-    expect(match).not.toBeNull()
-    expect(Number(match?.[1])).toBeCloseTo(-expected, 2)
+    expect(rose().getAttribute('transform')).toBeNull()
+    expect(lastProps()?.heading?.current()).toBeCloseTo(trueHeading(244, declinationDeg(-26.92, -49.07, new Date())), 2)
+
+    act(() => {
+      rendered.heading.emit(100)
+      vi.advanceTimersToNextFrame()
+    })
+    expect(rose().getAttribute('transform')).toBeNull()
 
     fireEvent.click(compassButton())
-    expect(rose().getAttribute('transform')).toBe('rotate(0 18 18)')
+    expect(rose().getAttribute('transform')).toBeNull()
   })
 })

@@ -213,7 +213,6 @@ function ProjectMap({
         buttonRef={compassButton}
         on={compassOn}
         landscape={landscape}
-        source={compass.source}
         onToggle={compass.toggle}
       />
       {baitSites.length === 0 && <p className="map-empty">{ptBR.map.empty}</p>}

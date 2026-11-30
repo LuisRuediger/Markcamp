@@ -452,9 +452,9 @@ main.map-screen {
 }
 
 /* The compass (decision W7 of slice F4-5): top right, in the 76 px the header card leaves free,
-   the same height as the card's top. Its rose turns from LeafletMap's deliveries, written into
-   the SVG: no transition (from 359° to 1° it would spin the whole way round). The layers
-   button goes under it when slice F4-4b comes back. */
+   the same height as the card's top. Its rose is fixed, north-up like the map, with east in
+   honey (decision W12 of slice F4-5b). The layers button goes under it when slice F4-4b comes
+   back. */
 .map-compass {
   position: absolute;
   top: calc(12px + env(safe-area-inset-top));
@@ -500,7 +500,7 @@ main.map-screen {
   fill: #6E7A70;
 }
 
-/* On in landscape (W11): not listening, the rose keeps its last rotation, faded. */
+/* On in landscape (W11): not listening, the rose faded. */
 .map-compass--landscape svg {
   opacity: 0.55;
 }
