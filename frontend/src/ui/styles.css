@@ -390,6 +390,76 @@ main.map-screen {
   line-height: 1;
 }
 
+/* A stack of sites at the same place (slice F4-6): Leaflet sets the 52 × 52 touch area. Up to
+   three circles offset diagonally, the front one (highest priority) at the bottom left, each
+   with the site markers' look class above, at 30 px, 6 px apart; the "×N" badge at the bottom
+   right, partly outside the box. */
+.map-stack:focus-visible {
+  outline: 3px solid var(--color-link);
+  outline-offset: 2px;
+  border-radius: 50%;
+}
+
+/* The open stack: a 68 px dark-green ring centred on the 52 px box, behind the circles. A
+   pseudo-element takes no touch, so the touch area stays 52 × 52. z-index -1 keeps it behind the
+   circles only because Leaflet gives the marker element a z-index: its own stacking context. */
+.map-stack--open::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 3px solid var(--color-text);
+  background: rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+  z-index: -1;
+}
+
+.map-stack__item {
+  position: absolute;
+  display: flex;
+  pointer-events: none;
+}
+
+.map-stack__item--0 {
+  left: 5px;
+  top: 15px;
+}
+
+.map-stack__item--1 {
+  left: 11px;
+  top: 9px;
+}
+
+.map-stack__item--2 {
+  left: 17px;
+  top: 3px;
+}
+
+/* After the look rules, which it overrides: every circle of a stack is 30 px. */
+.map-stack .map-marker__dot {
+  width: 30px;
+  height: 30px;
+}
+
+.map-stack__badge {
+  position: absolute;
+  left: 30px;
+  top: 30px;
+  height: 20px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border: 2px solid #fff;
+  border-radius: 10px;
+  background: var(--color-text);
+  color: #fff;
+  font: 700 11px/16px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 /* The device's position (decision U4 of slice F4-3). Leaflet sets its 20 × 20 size; the
    accuracy circle around it is an SVG path styled from LeafletMap.tsx. */
 .map-position {
@@ -525,6 +595,117 @@ main.map-screen {
   font-size: 14px;
   line-height: 1.35;
   box-shadow: 0 4px 14px rgba(22, 32, 26, 0.18);
+}
+
+/* The open stack's panel (decisions X4 and X5 of slice F4-6): a card at the bottom of the map,
+   over the centre button and the scale. Its bottom leaves Leaflet's attribution line (about
+   17 px) visible under it (ADR 0007 decision 10). Many rows scroll inside it. A notice, later
+   in the page with the same z-index, is drawn above it. */
+.stack-panel {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 22px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 140px - env(safe-area-inset-top));
+  overflow: hidden;
+  border-radius: 20px;
+  background: var(--color-surface);
+  box-shadow: 0 6px 20px rgba(22, 32, 26, 0.25);
+}
+
+.stack-panel__header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 4px 18px;
+}
+
+.stack-panel__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+/* It takes the focus on open only so a screen reader reads it: no ring on a heading. */
+.stack-panel__title:focus {
+  outline: none;
+}
+
+.stack-panel__close {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  /* The mockup's light grey circle; no token has this value. */
+  background: #F3F5F1;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.stack-panel__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0 0 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.stack-panel__list > li + li {
+  border-top: 1px solid var(--color-divider);
+}
+
+.stack-panel__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 14px 10px 18px;
+  border: none;
+  background: none;
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.stack-panel__row .status-mark {
+  margin-right: 0;
+}
+
+.stack-panel__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.stack-panel__name {
+  display: block;
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.stack-panel__summary {
+  display: block;
+  font-size: 14px;
+  color: var(--color-text-secondary);
+}
+
+.stack-panel__chevron {
+  flex: none;
+  color: var(--color-text-secondary);
 }
 
 /* Projetos, Ajustes and Novo projeto in the design's look (decision T12 of slice F4-2a). New

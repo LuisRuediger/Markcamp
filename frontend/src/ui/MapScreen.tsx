@@ -6,7 +6,9 @@ import { ptBR } from './i18n/pt-BR'
 import CompassButton from './map/CompassButton'
 import { declinationDeg } from './map/declination'
 import LeafletMap, { type LeafletMapHandle } from './map/LeafletMap'
+import { groupSites, STACK_ATTRIBUTE, stackKey } from './map/mapGroups'
 import { mapMarkers, type MapView } from './map/mapMarkers'
+import StackPanel from './map/StackPanel'
 import { useCompass, type CompassNotice } from './map/useCompass'
 import { usePosition } from './map/usePosition'
 
@@ -98,8 +100,9 @@ function ProjectMap({
   onViewChange,
   onOpenSite,
 }: ProjectMapProps) {
-  // Same array while the sites do not change: the map then has nothing to synchronise.
-  const markers = useMemo(() => mapMarkers(baitSites), [baitSites])
+  // Same arrays while the sites do not change: the map then has nothing to synchronise, and
+  // the grouping runs only when the sites change, never on a zoom or a pan (slice F4-6).
+  const { markers, stacks } = useMemo(() => groupSites(mapMarkers(baitSites)), [baitSites])
   const position = usePosition(geolocation)
   // The same object until the next usable reading: the map moves the dot only then.
   const reading = position.status === 'located' ? position.reading : null
@@ -160,10 +163,38 @@ function ProjectMap({
     if (!landscape && notice === 'compassLandscape') setNotice(null)
   }
 
+  // The open stack's panel (slice F4-6): its members' ids, in memory only; leaving the map
+  // closes it. Its rows are the sites among the current ones, in the view's order.
+  const [openIds, setOpenIds] = useState<readonly string[] | null>(null)
+  const openSites = openIds === null ? [] : baitSites.filter((site) => openIds.includes(site.id))
+  const openKey = openIds === null ? null : stackKey(openIds)
+  const panelRef = useRef<HTMLElement>(null)
+  // A sync left fewer than two of them: the panel closes. Adjusted while rendering, like the
+  // landscape notice above, not in an effect.
+  if (openIds !== null && openSites.length < 2) setOpenIds(null)
+
+  function handleSelectStack(ids: readonly string[]) {
+    // The open stack again closes it; another stack switches to it.
+    setOpenIds((open) => (open !== null && stackKey(open) === stackKey(ids) ? null : ids))
+  }
+
+  /** The X and Escape: focus back to the stack, if it is still on the map. */
+  function closePanel() {
+    setOpenIds(null)
+    if (openKey !== null) mapRef.current?.focusItem(openKey)
+  }
+
   // Capture: Leaflet may stop a press from bubbling, never from being captured.
   function handlePointerDownCapture(event: PointerEvent) {
-    if (notice === null) return
     const target = event.target
+    // A press outside the panel closes it, unless it is on a stack: that one is left to the
+    // stack's click, which closes it (the same stack) or switches (another one).
+    if (openIds !== null && target instanceof Node) {
+      const element = target instanceof Element ? target : target.parentElement
+      const onStack = element !== null && element.closest(`[${STACK_ATTRIBUTE}]`) !== null
+      if (!onStack && panelRef.current?.contains(target) !== true) setOpenIds(null)
+    }
+    if (notice === null) return
     if (target instanceof Node) {
       for (const button of [centerButton.current, compassButton.current]) {
         if (button !== null && button.contains(target)) return
@@ -193,9 +224,12 @@ function ProjectMap({
       <LeafletMap
         ref={mapRef}
         markers={markers}
+        stacks={stacks}
+        openStack={openKey}
         tileApiKey={tileApiKey}
         startView={savedView}
         onSelect={onOpenSite}
+        onSelectStack={handleSelectStack}
         onViewChange={onViewChange}
         position={reading}
         heading={compass.source}
@@ -228,6 +262,11 @@ function ProjectMap({
         >
           <Crosshair />
         </button>
+      )}
+      {/* Over the centre button and the scale while open; a notice, later, still above it.
+          Keyed by the stack: another stack is a new panel, and its title gets the focus. */}
+      {openKey !== null && openSites.length >= 2 && (
+        <StackPanel key={openKey} panelRef={panelRef} sites={openSites} onOpenSite={onOpenSite} onClose={closePanel} />
       )}
       {notice !== null && (
         <p role="status" className="map-notice">

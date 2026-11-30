@@ -50,8 +50,11 @@ export function mapMarkers(sites: readonly BaitSiteView[]): readonly MapMarker[]
   })
 }
 
-/** Every site in view: nothing, one point at a fixed zoom, or the box around them all. */
-export function initialView(markers: readonly MapMarker[]): InitialView {
+/**
+ * Every site in view: nothing, one point at a fixed zoom, or the box around them all. Takes
+ * any points, so the map can fit its single markers and its stacks together (slice F4-6).
+ */
+export function initialView(markers: readonly { readonly latitude: number; readonly longitude: number }[]): InitialView {
   const [first, ...rest] = markers
   if (first === undefined) return { kind: 'empty' }
   if (rest.length === 0) return { kind: 'point', latitude: first.latitude, longitude: first.longitude, zoom: SINGLE_SITE_ZOOM }

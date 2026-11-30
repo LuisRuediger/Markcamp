@@ -89,6 +89,10 @@ export const ptBR = {
       'Bússola bloqueada. Feche o MarkCamp de vez e abra de novo: no próximo toque o iPhone pergunta outra vez.',
     compassMissing: 'Este aparelho não tem bússola.',
     compassLandscape: 'Gire o celular para usar a bússola.',
+    // A stack always has two sites or more: no singular.
+    stackLabel: (count: number) => `${count} iscas no mesmo ponto`,
+    stackTitle: (count: number) => `${count} iscas no mesmo ponto`,
+    stackClose: 'Fechar',
   },
   sites: {
     loading: 'Carregando pontos…',

@@ -123,8 +123,9 @@ describe('navigation', () => {
   }
 
   /**
-   * A fake LocalStore with project "Apiário" (sites Isca 1 and Isca 2, at the same spot) and
-   * project "Outro" (one site, Isca 9, elsewhere), and the given last project.
+   * A fake LocalStore with project "Apiário" (sites Isca 1 and Isca 2, about 50 m apart: two
+   * markers, not one stack, close enough for the fit to stop at its maximum zoom) and project
+   * "Outro" (one site, Isca 9, elsewhere), and the given last project.
    */
   async function populatedStore(lastProjectId: string | null = null) {
     const fakeStore = createFakeLocalStore()
@@ -140,7 +141,7 @@ describe('navigation', () => {
         projectId: PROJECT_ID,
         name,
         latitude: -27.1,
-        longitude: -49.1,
+        longitude: -49.1 - index * 0.0005,
         locationAccuracyM: 5,
         createdAt: '2026-11-03T12:00:00Z',
       })),
@@ -483,7 +484,7 @@ describe('navigation', () => {
   test('the map keeps its view for the same project, and not for another', async () => {
     await renderReady()
     await openProject()
-    // Two sites at the same spot: the fit stops at its maximum zoom, 17.
+    // Two sites close together: the fit stops at its maximum zoom, 17.
     expect(tileZoom()).toBe(17)
 
     zoomIn()

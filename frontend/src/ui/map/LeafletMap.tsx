@@ -2,13 +2,15 @@ import * as L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react'
 import type { GeoReading } from '../../core/ports'
+import { LOOK_PRIORITY, STACK_ATTRIBUTE, type MapStack } from './mapGroups'
 import { initialView, type MapMarker, type MapMarkerLook, type MapView } from './mapMarkers'
 import type { HeadingSource } from './useCompass'
 
 // The only file that imports leaflet (decision R1 of slice F4-1, enforced in .oxlintrc.json).
 // Leaflet is used directly, without a React wrapper: this component creates the map once in
 // an effect, owns it, and removes it on unmount. React renders the div; Leaflet draws inside
-// it. Markers are kept in sync with the `markers` prop by id, and the device's position with
+// it. Markers are kept in sync with the `markers` and `stacks` props by key (a site's id, a
+// stack's key), and the device's position with
 // the `position` prop, so the map is never recreated because the data or the position changed.
 // The heading cone follows the `heading` source's deliveries, written straight into its SVG.
 
@@ -75,22 +77,75 @@ function markerIcon(look: MapMarkerLook): L.DivIcon {
   })
 }
 
+/**
+ * A stack (slice F4-6): a 52 px touch area with up to three circles offset diagonally, the
+ * highest priority in front, and a "×N" badge. Each circle carries the site markers' look
+ * class, so the colours cannot drift from theirs; the stack's own CSS only sizes and places it.
+ */
+function stackIcon(stack: MapStack, open: boolean): L.DivIcon {
+  // Drawn back to front: the last one in the HTML is in front.
+  const circles = stack.looks
+    .map(
+      (look, place) =>
+        `<span class="map-stack__item map-stack__item--${place} map-marker--${look}">` +
+        `<span class="map-marker__dot">${INNER[look]}</span></span>`,
+    )
+    .reverse()
+    .join('')
+  return L.divIcon({
+    className: open ? 'map-stack map-stack--open' : 'map-stack',
+    html: `${circles}<span class="map-stack__badge" aria-hidden="true">×${stack.count}</span>`,
+    iconSize: [52, 52],
+    iconAnchor: [26, 26],
+  })
+}
+
+/**
+ * Leaflet's z-index of a marker is its y position on the map plus its zIndexOffset. Items
+ * that overlap are less than 52 px apart (two stacks; 50 for a stack and a site, 48 for two
+ * sites), so 100 per level of priority always puts the more important one on top (decision
+ * X6), whatever their y.
+ */
+const PRIORITY_Z_STEP = 100
+
+/** A site marker or a stack, as the map draws it: one keyed sync for both. */
+interface Drawn {
+  /** A site's id, or a stack's key ("stack:…", never a bare id). */
+  readonly key: string
+  readonly latitude: number
+  readonly longitude: number
+  readonly label: string
+  /** Whatever the icon is drawn from: a change rebuilds the icon. */
+  readonly look: string
+  /** A stack's aria-expanded; null for a site. */
+  readonly expanded: boolean | null
+  readonly zIndexOffset: number
+  readonly icon: () => L.DivIcon
+  /** What a click, Enter or Space does. */
+  readonly select: () => void
+}
+
 interface MarkerEntry {
   readonly marker: L.Marker
   /** One function per marker: addEventListener ignores a second registration of the same one. */
   readonly onKeyDown: (event: KeyboardEvent) => void
-  current: MapMarker
+  current: Drawn
 }
 
 /**
- * The icon's element gets the accessible name and the keyboard handler again after every
- * setIcon: Leaflet may give it a new element (it reuses the old div for a divIcon, and then
- * the same listener is not added twice).
+ * The icon's element gets the accessible name, a stack's state and the keyboard handler again
+ * after every setIcon: Leaflet may give it a new element (it reuses the old div for a divIcon,
+ * and then the same listener is not added twice).
  */
 function decorate(entry: MarkerEntry) {
   const element = entry.marker.getElement()
   if (element === undefined) return
-  element.setAttribute('aria-label', entry.current.label)
+  const { label, expanded } = entry.current
+  element.setAttribute('aria-label', label)
+  if (expanded !== null) {
+    element.setAttribute('aria-expanded', String(expanded))
+    element.setAttribute(STACK_ATTRIBUTE, '')
+  }
   element.addEventListener('keydown', entry.onKeyDown)
 }
 
@@ -147,10 +202,16 @@ export interface LeafletMapHandle {
   touchedByUser(): boolean
   /** The map's current centre; null before the map exists (decision W4 of slice F4-5). */
   center(): { latitude: number; longitude: number } | null
+  /** Focuses a site's or a stack's element by its key; nothing when it is not on the map (slice F4-6). */
+  focusItem(key: string): void
 }
 
 export interface LeafletMapProps {
+  /** The sites drawn alone; those at the same place as another are in `stacks` (slice F4-6). */
   markers: readonly MapMarker[]
+  stacks: readonly MapStack[]
+  /** The open stack's key: its element is expanded and ringed. null: none open. */
+  openStack: string | null
   /** Thunderforest API key, from main.tsx. Goes only into the tile URL; never logged. */
   tileApiKey: string
   /**
@@ -159,6 +220,8 @@ export interface LeafletMapProps {
    */
   startView: MapView | null
   onSelect: (id: string) => void
+  /** A stack's click, Enter or Space, with its members' ids; never onSelect. */
+  onSelectStack: (ids: readonly string[]) => void
   /** After every move or zoom after the starting view: the user's, and centerOn's. */
   onViewChange: (view: MapView) => void
   /** The device's position, drawn as a dot with its accuracy circle; null draws nothing. */
@@ -168,7 +231,19 @@ export interface LeafletMapProps {
   ref?: Ref<LeafletMapHandle>
 }
 
-function LeafletMap({ markers, tileApiKey, startView, onSelect, onViewChange, position, heading, ref }: LeafletMapProps) {
+function LeafletMap({
+  markers,
+  stacks,
+  openStack,
+  tileApiKey,
+  startView,
+  onSelect,
+  onSelectStack,
+  onViewChange,
+  position,
+  heading,
+  ref,
+}: LeafletMapProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const entriesRef = useRef(new Map<string, MarkerEntry>())
@@ -177,10 +252,10 @@ function LeafletMap({ markers, tileApiKey, startView, onSelect, onViewChange, po
   const touchedRef = useRef(false)
   // The latest props, for code that runs inside Leaflet's handlers or only at creation.
   // Updated in the first effect, so the effects below always read this render's values.
-  const latest = useRef({ markers, startView, onSelect, onViewChange })
+  const latest = useRef({ markers, stacks, startView, onSelect, onSelectStack, onViewChange })
 
   useEffect(() => {
-    latest.current = { markers, startView, onSelect, onViewChange }
+    latest.current = { markers, stacks, startView, onSelect, onSelectStack, onViewChange }
   })
 
   // The map: created once (per key), removed on unmount. Under StrictMode, dev runs this
@@ -205,11 +280,11 @@ function LeafletMap({ markers, tileApiKey, startView, onSelect, onViewChange, po
       crossOrigin: true,
     }).addTo(map)
 
-    const { markers: first, startView: saved } = latest.current
+    const { markers: first, stacks: firstStacks, startView: saved } = latest.current
     if (saved !== null) {
       map.setView([saved.latitude, saved.longitude], saved.zoom)
     } else {
-      const view = initialView(first)
+      const view = initialView([...first, ...firstStacks])
       switch (view.kind) {
         case 'empty':
           map.setView(BRAZIL, BRAZIL_ZOOM)
@@ -275,24 +350,59 @@ function LeafletMap({ markers, tileApiKey, startView, onSelect, onViewChange, po
         const middle = map.getCenter()
         return { latitude: middle.lat, longitude: middle.lng }
       },
+      focusItem(key) {
+        entriesRef.current.get(key)?.marker.getElement()?.focus()
+      },
     }),
     [],
   )
 
-  // Markers by id: add the new ones, remove the gone ones, update the changed ones.
+  // Sites and stacks by key: add the new ones, remove the gone ones, update the changed ones.
+  // A stack whose members change has a new key: the old one is removed, a new one added.
   useEffect(() => {
     const map = mapRef.current
     if (map === null) return
     const entries = entriesRef.current
     const wanted = new Set<string>()
+    const drawn: Drawn[] = [
+      ...markers.map(
+        (site): Drawn => ({
+          key: site.id,
+          latitude: site.latitude,
+          longitude: site.longitude,
+          label: site.label,
+          look: site.look,
+          expanded: null,
+          zIndexOffset: PRIORITY_Z_STEP * LOOK_PRIORITY[site.look],
+          icon: () => markerIcon(site.look),
+          select: () => latest.current.onSelect(site.id),
+        }),
+      ),
+      ...stacks.map((stack): Drawn => {
+        const open = stack.key === openStack
+        return {
+          key: stack.key,
+          latitude: stack.latitude,
+          longitude: stack.longitude,
+          label: stack.label,
+          look: `${stack.looks.join(' ')} ${stack.count}${open ? ' open' : ''}`,
+          expanded: open,
+          zIndexOffset: PRIORITY_Z_STEP * stack.priority,
+          icon: () => stackIcon(stack, open),
+          select: () => latest.current.onSelectStack(stack.ids),
+        }
+      }),
+    ]
 
-    for (const next of markers) {
-      wanted.add(next.id)
-      const entry = entries.get(next.id)
+    for (const next of drawn) {
+      wanted.add(next.key)
+      const entry = entries.get(next.key)
       if (entry === undefined) {
-        const { id } = next
-        const marker = L.marker([next.latitude, next.longitude], { icon: markerIcon(next.look), keyboard: true })
-        marker.on('click', () => latest.current.onSelect(id))
+        const marker = L.marker([next.latitude, next.longitude], {
+          icon: next.icon(),
+          keyboard: true,
+          zIndexOffset: next.zIndexOffset,
+        })
         const created: MarkerEntry = {
           marker,
           current: next,
@@ -301,12 +411,13 @@ function LeafletMap({ markers, tileApiKey, startView, onSelect, onViewChange, po
             // keys into a click.
             if (event.key === 'Enter' || event.key === ' ') {
               if (event.key === ' ') event.preventDefault()
-              latest.current.onSelect(id)
+              created.current.select()
             }
           },
         }
+        marker.on('click', () => created.current.select())
         marker.addTo(map)
-        entries.set(id, created)
+        entries.set(next.key, created)
         decorate(created)
         continue
       }
@@ -315,19 +426,20 @@ function LeafletMap({ markers, tileApiKey, startView, onSelect, onViewChange, po
       if (previous.latitude !== next.latitude || previous.longitude !== next.longitude) {
         entry.marker.setLatLng([next.latitude, next.longitude])
       }
-      if (previous.look !== next.look || previous.label !== next.label) {
-        entry.marker.setIcon(markerIcon(next.look))
+      if (previous.zIndexOffset !== next.zIndexOffset) entry.marker.setZIndexOffset(next.zIndexOffset)
+      if (previous.look !== next.look || previous.label !== next.label || previous.expanded !== next.expanded) {
+        entry.marker.setIcon(next.icon())
         decorate(entry)
       }
     }
 
-    for (const [id, entry] of entries) {
-      if (wanted.has(id)) continue
+    for (const [key, entry] of entries) {
+      if (wanted.has(key)) continue
       entry.marker.remove()
-      entries.delete(id)
+      entries.delete(key)
     }
     // tileApiKey: a new key recreates the map (above), and the new map starts with no marker.
-  }, [markers, tileApiKey])
+  }, [markers, stacks, openStack, tileApiKey])
 
   // The position: created on the first one, moved on the next ones, removed on null.
   useEffect(() => {
@@ -371,7 +483,10 @@ function LeafletMap({ markers, tileApiKey, startView, onSelect, onViewChange, po
     let layer = cone
     if (layer === null) {
       coneCount += 1
-      // Above the sites (no zIndexOffset), under the dot (1000); takes no touch and no focus.
+      // Above the sites, under the dot (1000); takes no touch and no focus. The sites' offsets
+      // go up to 500 (priority 5 × 100) and an item that overlaps the cone is less than 86 px
+      // from it in y (half the cone, 60, plus half a stack, 26): 900 beats 500 + 86. The dot
+      // the same way: half the dot, 10, plus 26 = 36, and 1000 beats 500 + 36.
       const marker = L.marker(latLng, {
         icon: coneIcon(`map-heading-gradient-${coneCount}`),
         interactive: false,

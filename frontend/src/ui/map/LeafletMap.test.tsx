@@ -1,8 +1,10 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import * as L from 'leaflet'
 import { createRef, StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { GeoReading } from '../../core/ports'
 import LeafletMap, { type LeafletMapHandle, type LeafletMapProps } from './LeafletMap'
+import { LOOK_PRIORITY, projectAtStackZoom, stackKey, type MapStack } from './mapGroups'
 import type { MapMarker } from './mapMarkers'
 import type { HeadingSource } from './useCompass'
 
@@ -33,19 +35,30 @@ function setup(
   startView: LeafletMapProps['startView'] = null,
   position: GeoReading | null = null,
   heading: HeadingSource | null = null,
+  stacks: readonly MapStack[] = [],
 ) {
   const onSelect = vi.fn<(id: string) => void>()
+  const onSelectStack = vi.fn<(ids: readonly string[]) => void>()
   const onViewChange = vi.fn<LeafletMapProps['onViewChange']>()
   const ref = createRef<LeafletMapHandle>()
-  let current = { markers, position, heading }
+  let current: { markers: readonly MapMarker[]; position: GeoReading | null; heading: HeadingSource | null; stacks: readonly MapStack[]; openStack: string | null } = {
+    markers,
+    position,
+    heading,
+    stacks,
+    openStack: null,
+  }
   const element = () => (
     <StrictMode>
       <LeafletMap
         ref={ref}
         markers={current.markers}
+        stacks={current.stacks}
+        openStack={current.openStack}
         tileApiKey={KEY}
         startView={startView}
         onSelect={onSelect}
+        onSelectStack={onSelectStack}
         onViewChange={onViewChange}
         position={current.position}
         heading={current.heading}
@@ -64,9 +77,11 @@ function setup(
   return {
     ...result,
     onSelect,
+    onSelectStack,
     onViewChange,
     handle,
     rerenderWith: (next: readonly MapMarker[]) => rerender({ markers: next }),
+    rerenderStacks: (next: readonly MapStack[], openStack: string | null = null) => rerender({ stacks: next, openStack }),
     rerenderPosition: (next: GeoReading | null) => rerender({ position: next }),
     rerenderHeading: (next: HeadingSource | null) => rerender({ heading: next }),
   }
@@ -551,5 +566,166 @@ describe('center() (slice F4-5)', () => {
 
     unmount()
     expect(map.center()).toBeNull()
+  })
+})
+
+describe('stacks (slice F4-6)', () => {
+  function stack(ids: readonly string[], looks: MapStack['looks'], latitude = -27.1, longitude = -49.1): MapStack {
+    return {
+      key: stackKey(ids),
+      ids,
+      latitude,
+      longitude,
+      looks,
+      count: ids.length,
+      label: `${ids.length} iscas no mesmo ponto`,
+      priority: Math.max(...looks.map((look) => LOOK_PRIORITY[look])),
+    }
+  }
+
+  const S = stack(['s-1', 's-2', 's-3'], ['active', 'captured', 'armed'])
+  const stackButton = (count = 3) => screen.getByRole('button', { name: `${count} iscas no mesmo ponto` })
+
+  test.each([
+    ['Blumenau', -26.92, -49.07],
+    ['the equator', 0, -49.07],
+    ['60° S', -60, -70],
+  ])("projectAtStackZoom matches Leaflet's EPSG3857 at zoom 18: %s", (_name, latitude, longitude) => {
+    const ours = projectAtStackZoom(latitude, longitude)
+    const leaflet = L.CRS.EPSG3857.latLngToPoint(L.latLng(latitude, longitude), 18)
+
+    expect(Math.abs(ours.x - leaflet.x)).toBeLessThan(0.5)
+    expect(Math.abs(ours.y - leaflet.y)).toBeLessThan(0.5)
+  })
+
+  test('one focusable button named by its label, not expanded; open: expanded and ringed, the same element', () => {
+    const { rerenderStacks } = setup([], null, null, null, [S])
+
+    const button = stackButton()
+    expect(screen.getAllByRole('button')).toEqual([button])
+    expect(button.tabIndex).toBe(0)
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(button.classList.contains('map-stack--open')).toBe(false)
+    // Three circles in the markers' look classes, the front one (highest priority) last, and the badge.
+    const circles = [...button.querySelectorAll('.map-stack__item')]
+    expect(circles.map((circle) => circle.classList.contains('map-marker--active'))).toEqual([false, false, true])
+    expect(circles[0]?.classList.contains('map-marker--armed')).toBe(true)
+    expect(button.querySelector('.map-stack__badge')?.textContent).toBe('×3')
+
+    rerenderStacks([S], S.key)
+
+    expect(stackButton()).toBe(button)
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect(button.classList.contains('map-stack--open')).toBe(true)
+
+    rerenderStacks([S], null)
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(button.classList.contains('map-stack--open')).toBe(false)
+  })
+
+  test('click, Enter and Space call onSelectStack with its ids, never onSelect', () => {
+    const { onSelect, onSelectStack } = setup([A], null, null, null, [stack(['s-1', 's-2', 's-3'], ['armed'], -27.3, -49.3)])
+
+    fireEvent.click(stackButton())
+    const enter = fireEvent.keyDown(stackButton(), { key: 'Enter' })
+    const space = fireEvent.keyDown(stackButton(), { key: ' ' })
+    fireEvent.keyDown(stackButton(), { key: 'a' })
+
+    expect(onSelectStack.mock.calls).toEqual([[['s-1', 's-2', 's-3']], [['s-1', 's-2', 's-3']], [['s-1', 's-2', 's-3']]])
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(enter).toBe(true)
+    // Space would scroll the page.
+    expect(space).toBe(false)
+  })
+
+  describe('stacking order (X6)', () => {
+    const zIndex = (element: HTMLElement) => Number(element.style.zIndex)
+    /** About 11 m south of -27.1: about 21 px at zoom 18, so the 48 px markers overlap. */
+    const SOUTH = -27.1001
+
+    test('an empty marker to the south of an overlapping captured one: the captured one is on top', () => {
+      setup([marker('1', 'captured'), marker('2', 'empty', SOUTH)], { latitude: -27.1, longitude: -49.1, zoom: 18 })
+
+      const captured = markerButton('Isca 1, captured')
+      const empty = markerButton('Isca 2, empty')
+      // Leaflet's own order (its y, the z-index without the offset) alone would put the southern one on top.
+      expect(zIndex(empty) - 100 * LOOK_PRIORITY.empty).toBeGreaterThan(zIndex(captured) - 100 * LOOK_PRIORITY.captured)
+      expect(zIndex(captured)).toBeGreaterThan(zIndex(empty))
+    })
+
+    test("a stack's z-index follows its priority", () => {
+      setup([], { latitude: -27.1, longitude: -49.1, zoom: 18 }, null, null, [
+        stack(['a', 'b'], ['empty', 'empty'], -27.1, -49.1),
+        stack(['c', 'd'], ['invalid', 'armed'], -27.1, -49.0999),
+      ])
+
+      const [low, high] = screen.getAllByRole('button')
+      if (low === undefined || high === undefined) throw new Error('no stacks')
+      expect(high.getAttribute('aria-expanded')).toBe('false')
+      // Same latitude, so the same y: only the offsets differ.
+      expect(zIndex(high) - zIndex(low)).toBe(100 * (LOOK_PRIORITY.invalid - LOOK_PRIORITY.empty))
+    })
+
+    test("the position dot is above any overlapping site, the cone too", () => {
+      const heading: HeadingSource = { subscribe: () => () => {}, current: () => 10 }
+      setup(
+        [marker('1', 'invalid', SOUTH), marker('2', 'active', SOUTH)],
+        { latitude: -27.1, longitude: -49.1, zoom: 18 },
+        { latitude: -27.1, longitude: -49.1, accuracyM: 5 },
+        heading,
+        [stack(['a', 'b'], ['invalid'], SOUTH, -49.1001)],
+      )
+
+      const dot = document.querySelector<HTMLElement>('.map-position')
+      const cone = document.querySelector<HTMLElement>('.map-heading')
+      if (dot === null || cone === null) throw new Error('no dot or cone')
+      for (const site of screen.getAllByRole('button')) {
+        expect(zIndex(dot)).toBeGreaterThan(zIndex(site))
+        expect(zIndex(cone)).toBeGreaterThan(zIndex(site))
+      }
+    })
+  })
+
+  test('stacks change with the props on the same map, without moving the view', () => {
+    const { rerenderStacks, onViewChange, onSelectStack } = setup([A], null, null, null, [S])
+    const [pane] = mapPanes()
+    const before = stackButton()
+
+    // The same stack with new looks: restyled in place.
+    const restyled = { ...S, looks: ['invalid', 'active', 'captured'], priority: LOOK_PRIORITY.invalid } satisfies MapStack
+    rerenderStacks([restyled])
+    expect(stackButton()).toBe(before)
+    expect(before.querySelectorAll('.map-marker--invalid')).toHaveLength(1)
+
+    // A fourth member: a new key, so the old stack goes and a new one comes.
+    const grown = stack(['s-1', 's-2', 's-3', 's-4'], ['active'])
+    rerenderStacks([grown])
+    expect(screen.queryByRole('button', { name: '3 iscas no mesmo ponto' })).toBeNull()
+    const after = stackButton(4)
+    expect(after).not.toBe(before)
+    fireEvent.click(after)
+    expect(onSelectStack).toHaveBeenCalledExactlyOnceWith(['s-1', 's-2', 's-3', 's-4'])
+
+    rerenderStacks([])
+    expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Isca 1, armed'])
+    expect(mapPanes()).toEqual([pane])
+    expect(onViewChange).not.toHaveBeenCalled()
+  })
+
+  test('the starting view fits a stack', () => {
+    const { handle } = setup([], null, null, null, [stack(['a', 'b'], ['armed'], -27.3, -49.3)])
+
+    expect(handle().center()).toEqual({ latitude: expect.closeTo(-27.3, 6), longitude: expect.closeTo(-49.3, 6) })
+  })
+
+  test('focusItem focuses a stack or a site by its key; an unknown key does nothing', () => {
+    const { handle } = setup([A], null, null, null, [stack(['s-8', 's-9'], ['armed'], -27.3, -49.3)])
+
+    handle().focusItem(stackKey(['s-8', 's-9']))
+    expect(document.activeElement).toBe(stackButton(2))
+    handle().focusItem('1')
+    expect(document.activeElement).toBe(markerButton('Isca 1, armed'))
+    handle().focusItem('nothing')
+    expect(document.activeElement).toBe(markerButton('Isca 1, armed'))
   })
 })
