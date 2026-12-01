@@ -15,10 +15,12 @@ const TILE_SIZE = 256
 const MAX_LATITUDE = 85.0511287798
 
 /**
- * The attribute a stack's element carries on the map, so the map screen can tell a press on
- * a stack (left to the stack's click) from a press elsewhere (which closes the panel).
+ * The attribute every site marker and stack element carries on the map, so the map screen can
+ * tell a press on an item (left to its click, which closes, switches or opens a panel) from a
+ * press elsewhere (which closes the open panel). Slice F4-6 put it on stacks; slice F4-7 on
+ * site markers too, since tapping one now opens the site panel.
  */
-export const STACK_ATTRIBUTE = 'data-map-stack'
+export const MAP_ITEM_ATTRIBUTE = 'data-map-item'
 
 /**
  * Spherical Web Mercator in pixels at STACK_ZOOM, with 256 px tiles: what Leaflet's EPSG3857

@@ -122,6 +122,10 @@ describe('sync indicator', () => {
 
     act(() => sync.setStatus({ phase: 'idle', lastResult: 'unavailable' }))
     expect(status()).toBe(`${ptBR.sync.offline}. ${ptBR.sync.pending(2)}`)
+    // The joined sentence as the user reads it: one period between the two, none doubled.
+    expect(status()).toBe(
+      'Sem conexão agora. Seus registros ficam guardados no celular e são enviados sozinhos quando ela voltar. 2 registros aguardando envio',
+    )
   })
 
   test('a queued bait site counts although no project is pending', async () => {

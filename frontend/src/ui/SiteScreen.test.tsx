@@ -197,7 +197,9 @@ describe('Registrar', () => {
       seq = await rejected(store, recordEvent('e-4', 'INSPECTED', local(11, 12, 15, 30)))
     })
 
-    expect(await screen.findByText('O servidor recusou o registro: Inspeção de 12/11, 15:30')).toBeTruthy()
+    expect(await screen.findByText('Não foi possível salvar: Inspeção de 12/11, 15:30.')).toBeTruthy()
+    // What to do about it, under the text, next to the buttons (slice F4-7).
+    expect(screen.getByText(ptBR.sites.rejectionHint)).toBeTruthy()
     expect(screen.getByText(ptBR.sites.siteBlocked)).toBeTruthy()
     expect(typeButtons()).toEqual([])
     expect(screen.queryByRole('button', { name: ptBR.sites.voidAction })).toBeNull()

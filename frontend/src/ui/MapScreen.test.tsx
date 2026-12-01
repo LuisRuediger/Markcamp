@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { useImperativeHandle, useState } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import type { RecordableType } from '../core/baitSiteRules'
+import type { BaitSiteEventType } from '../core/baitSiteStateMachine'
 import { createFakeLocalStore } from '../core/fakeLocalStore'
 import { trueHeading } from '../core/heading'
-import { toHistoryInstant } from '../core/historyOrder'
+import { toHistoryInstant, type HistoryInstant } from '../core/historyOrder'
 import { createProjectViewCache } from '../core/localMerge'
 import type { LocalBaitSite, LocalEvent, LocalStore } from '../core/localStore'
 import type { GeoReading, HeadingPermission } from '../core/ports'
@@ -12,20 +14,22 @@ import { createFakeHeading } from './fakeHeading'
 import { ptBR } from './i18n/pt-BR'
 import { declinationDeg } from './map/declination'
 import type { LeafletMapHandle, LeafletMapProps } from './map/LeafletMap'
-import { STACK_ATTRIBUTE } from './map/mapGroups'
+import { MAP_ITEM_ATTRIBUTE } from './map/mapGroups'
 import type { MapView } from './map/mapMarkers'
 import MapScreen from './MapScreen'
 
 // jsdom cannot draw a map, and LeafletMap.test.tsx covers the real one: here it is a double
-// that shows one button per marker and one per stack (slice F4-6, carrying the stack attribute
-// like the real one), records the props it gets and hands a fake handle to the ref (slice
-// F4-3). The only module mock of slice F4-1. Its centre is Blumenau (slice F4-5).
+// that shows one button per marker and one per stack (slices F4-6 and F4-7, each carrying the
+// map item attribute like the real ones), records the props it gets (openSite included) and
+// hands a fake handle to the ref (slice F4-3), with reveal and focusItem spies. The only module
+// mock of slice F4-1. Its centre is Blumenau (slice F4-5).
 const leafletMap = vi.hoisted(() => vi.fn<(props: LeafletMapProps) => void>())
 const handle = vi.hoisted(() => ({
   centerOn: vi.fn<LeafletMapHandle['centerOn']>(),
   touchedByUser: vi.fn<LeafletMapHandle['touchedByUser']>(() => false),
   center: vi.fn<LeafletMapHandle['center']>(() => ({ latitude: -26.92, longitude: -49.07 })),
   focusItem: vi.fn<LeafletMapHandle['focusItem']>(),
+  reveal: vi.fn<LeafletMapHandle['reveal']>(),
 }))
 
 vi.mock('./map/LeafletMap', () => ({
@@ -35,12 +39,12 @@ vi.mock('./map/LeafletMap', () => ({
     return (
       <div data-testid="map">
         {props.markers.map((marker) => (
-          <button key={marker.id} type="button" onClick={() => props.onSelect(marker.id)}>
+          <button key={marker.id} type="button" {...{ [MAP_ITEM_ATTRIBUTE]: '' }} onClick={() => props.onSelect(marker.id)}>
             {marker.label}
           </button>
         ))}
         {props.stacks.map((stack) => (
-          <button key={stack.key} type="button" {...{ [STACK_ATTRIBUTE]: '' }} onClick={() => props.onSelectStack(stack.ids)}>
+          <button key={stack.key} type="button" {...{ [MAP_ITEM_ATTRIBUTE]: '' }} onClick={() => props.onSelectStack(stack.ids)}>
             {stack.label}
           </button>
         ))}
@@ -84,29 +88,43 @@ async function project(store: LocalStore, sites: LocalBaitSite[]) {
   await store.replaceProjectSnapshot(P, { baitSites: sites, events: sites.map((s) => installed(s.id)), species: [] })
 }
 
-async function setup(prepare: (store: LocalStore) => Promise<void> = async () => {}, savedView: MapView | null = null) {
+async function setup(
+  prepare: (store: LocalStore) => Promise<void> = async () => {},
+  savedView: MapView | null = null,
+  openSiteAtStart: string | null = null,
+) {
   leafletMap.mockClear()
   handle.centerOn.mockClear()
   handle.focusItem.mockClear()
+  handle.reveal.mockClear()
   handle.touchedByUser.mockReset()
   handle.touchedByUser.mockReturnValue(false)
   const store = createFakeLocalStore()
   await prepare(store)
-  const onOpenSite = vi.fn<(baitSiteId: string) => void>()
+  const onOpenSiteChange = vi.fn<(baitSiteId: string | null) => void>()
+  const onRecord = vi.fn<(baitSiteId: string, type: RecordableType) => void>()
+  const onOpenHistory = vi.fn<(baitSiteId: string) => void>()
   const onViewChange = vi.fn<(view: MapView) => void>()
   const geo = createFakeGeolocation()
   const heading = createFakeHeading()
   const view = createProjectViewCache(store)(P)
-  // The compass's on/off belongs to App: here a state, as App's.
+  // The compass's on/off and the open site belong to App: here states, as App's.
   function Harness() {
     const [compassOn, setCompassOn] = useState(false)
+    const [openSiteId, setOpenSiteId] = useState(openSiteAtStart)
     return (
       <MapScreen
         view={view}
         tileApiKey="key"
         savedView={savedView}
         onViewChange={onViewChange}
-        onOpenSite={onOpenSite}
+        openSiteId={openSiteId}
+        onOpenSiteChange={(baitSiteId) => {
+          onOpenSiteChange(baitSiteId)
+          setOpenSiteId(baitSiteId)
+        }}
+        onRecord={onRecord}
+        onOpenHistory={onOpenHistory}
         geolocation={geo.port}
         heading={heading.port}
         compassOn={compassOn}
@@ -115,7 +133,7 @@ async function setup(prepare: (store: LocalStore) => Promise<void> = async () =>
     )
   }
   const result = render(<Harness />)
-  return { store, onOpenSite, onViewChange, geo, heading, unmount: result.unmount }
+  return { store, onOpenSiteChange, onRecord, onOpenHistory, onViewChange, geo, heading, unmount: result.unmount }
 }
 
 test('loading first, then the header: MarkCamp, the project name and its number of sites', async () => {
@@ -142,12 +160,14 @@ test('an empty project: the map with the empty text over it', async () => {
   expect(leafletMap.mock.calls.at(-1)?.[0].markers).toEqual([])
 })
 
-test('the map gets the markers, the key and the saved view; selecting a marker opens its site', async () => {
+test("the map gets the markers, the key and the saved view; selecting a marker opens its site's panel", async () => {
   const saved: MapView = { latitude: -27.15, longitude: -49.15, zoom: 15 }
-  const { onOpenSite, onViewChange } = await setup((store) => project(store, [site('s-1', 'Isca 1'), site('s-2', 'Isca 2', FAR_LONGITUDE)]), saved)
+  const { onOpenSiteChange, onViewChange } = await setup((store) => project(store, [site('s-1', 'Isca 1'), site('s-2', 'Isca 2', FAR_LONGITUDE)]), saved)
 
   fireEvent.click(await screen.findByRole('button', { name: 'Isca 2, Armada' }))
-  expect(onOpenSite).toHaveBeenCalledExactlyOnceWith('s-2')
+  // Slice F4-7: the panel over the map, no longer the Site screen.
+  expect(onOpenSiteChange).toHaveBeenCalledExactlyOnceWith('s-2')
+  expect(screen.getByRole('region', { name: 'Isca 2' })).toBeTruthy()
 
   const props = leafletMap.mock.calls.at(-1)?.[0]
   expect(props?.markers.map((marker) => marker.id)).toEqual(['s-1', 's-2'])
@@ -574,8 +594,8 @@ describe('stacks (slice F4-6)', () => {
     expect(lastProps()?.openStack).toBeNull()
   })
 
-  test("tapping the stack: the panel with one row per site in the view's order; a row opens its site", async () => {
-    const { onOpenSite } = await shown()
+  test("tapping the stack: the panel with one row per site in the view's order; a row opens its site's panel", async () => {
+    const { onOpenSiteChange } = await shown()
 
     tap(stackButton())
 
@@ -590,9 +610,15 @@ describe('stacks (slice F4-6)', () => {
     expect(within(openPanel()).getByRole('button', { name: 'Isca 2 Armada · desde 03/11' })).toBe(rows[1])
     expect(lastProps()?.openStack).toBe('stack:s-1,s-2')
 
-    fireEvent.click(rows[1] ?? document.body)
+    tap(rows[1])
 
-    expect(onOpenSite).toHaveBeenCalledExactlyOnceWith('s-2')
+    // Slice F4-7: that site's panel replaces the stack's.
+    expect(onOpenSiteChange).toHaveBeenCalledExactlyOnceWith('s-2')
+    expect(panel()).toBeNull()
+    expect(lastProps()?.openStack).toBeNull()
+    expect(screen.getByRole('region', { name: 'Isca 2' })).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Isca 2' }))
+    expect(lastProps()?.openSite).toBe('s-2')
   })
 
   test("rows in the view's order, not by name", async () => {
@@ -676,5 +702,348 @@ describe('stacks (slice F4-6)', () => {
       expect(lastProps()?.openStack).toBeNull()
       expect(lastProps()?.stacks).toEqual([])
     })
+  })
+
+  describe('the stack panel pans the map (decision Y7-b)', () => {
+    const TWO_STACKS = [site('s-1', 'Isca 1'), site('s-2', 'Isca 2'), elsewhere('s-3', 'Isca 3'), elsewhere('s-4', 'Isca 4')]
+
+    test("tapping a stack: reveal once, with that stack's key", async () => {
+      await shown()
+      expect(handle.reveal).not.toHaveBeenCalled()
+
+      tap(stackButton())
+
+      // jsdom has no layout: every box measures 0.
+      expect(handle.reveal.mock.calls).toEqual([['stack:s-1,s-2', { top: 0, bottom: 0 }]])
+    })
+
+    test("tapping another stack while one is open: one more reveal, with the new stack's key", async () => {
+      await shown(TWO_STACKS)
+      const [first, second] = screen.getAllByRole('button', { name: '2 iscas no mesmo ponto' })
+      tap(first)
+
+      tap(second)
+
+      expect(handle.reveal.mock.calls).toEqual([
+        ['stack:s-1,s-2', { top: 0, bottom: 0 }],
+        ['stack:s-3,s-4', { top: 0, bottom: 0 }],
+      ])
+    })
+
+    test.each([
+      ['the X', () => tap(screen.getByRole('button', { name: ptBR.map.stackClose }))],
+      ['the same stack again', () => tap(stackButton())],
+      ['a press on the map outside it', () => fireEvent.pointerDown(screen.getByTestId('map'))],
+    ])('closing it by %s: no new reveal', async (_name, close) => {
+      await shown()
+      tap(stackButton())
+      expect(handle.reveal).toHaveBeenCalledOnce()
+
+      close()
+
+      expect(panel()).toBeNull()
+      expect(handle.reveal).toHaveBeenCalledOnce()
+    })
+
+    test('a re-render with the same stack open does not pan again', async () => {
+      const { geo } = await shown()
+      tap(stackButton())
+
+      act(() => geo.emit({ latitude: -27.3, longitude: -49.3, accuracyM: 8 }))
+
+      expect(panel()).not.toBeNull()
+      expect(handle.reveal).toHaveBeenCalledOnce()
+    })
+  })
+})
+
+describe('the site panel (slice F4-7)', () => {
+  /** s-1 and s-2 stacked at one place; s-3 and s-4 alone, each about 1 km apart. */
+  const SITES = [
+    site('s-1', 'Isca 1'),
+    site('s-2', 'Isca 2'),
+    site('s-3', 'Isca 3', FAR_LONGITUDE),
+    { ...site('s-4', 'Isca 4', FAR_LONGITUDE), latitude: -27.11 },
+  ]
+
+  async function shown(openSiteAtStart: string | null = null) {
+    const rendered = await setup((store) => project(store, SITES), null, openSiteAtStart)
+    await screen.findByText('Apiário da Serra · 4 iscas')
+    return rendered
+  }
+
+  const lastProps = () => leafletMap.mock.calls.at(-1)?.[0]
+  const sitePanel = (name: string) => screen.queryByRole('region', { name })
+  const anySitePanel = () => document.querySelector('.site-panel')
+  const marker = (name: string) => screen.getByRole('button', { name: `${name}, Armada` })
+  const stackButton = () => screen.getByRole('button', { name: '2 iscas no mesmo ponto' })
+
+  /** A finger's tap: the press (which the screen captures), then the click. */
+  function tap(element: Element) {
+    fireEvent.pointerDown(element)
+    fireEvent.click(element)
+  }
+
+  function openPanel(name: string): HTMLElement {
+    const found = sitePanel(name)
+    if (found === null) throw new Error(`no panel for ${name}`)
+    return found
+  }
+
+  test('a marker tap opens it: the name as its focused heading, the summary, the map told which site', async () => {
+    const { onOpenSiteChange } = await shown()
+
+    tap(marker('Isca 3'))
+
+    const panel = openPanel('Isca 3')
+    const heading = within(panel).getByRole('heading', { name: 'Isca 3' })
+    expect(document.activeElement).toBe(heading)
+    expect(within(panel).getByText('Armada · desde 03/11')).toBeTruthy()
+    expect(onOpenSiteChange).toHaveBeenCalledExactlyOnceWith('s-3')
+    expect(lastProps()?.openSite).toBe('s-3')
+  })
+
+  test('the same marker again closes it; another marker switches to it', async () => {
+    const { onOpenSiteChange } = await shown()
+
+    tap(marker('Isca 3'))
+    tap(marker('Isca 3'))
+    expect(anySitePanel()).toBeNull()
+    expect(lastProps()?.openSite).toBeNull()
+
+    tap(marker('Isca 3'))
+    tap(marker('Isca 4'))
+    expect(sitePanel('Isca 3')).toBeNull()
+    expect(document.activeElement).toBe(within(openPanel('Isca 4')).getByRole('heading', { name: 'Isca 4' }))
+    expect(onOpenSiteChange.mock.calls).toEqual([['s-3'], [null], ['s-3'], ['s-4']])
+  })
+
+  test('a press on a marker does not close it before its click', async () => {
+    await shown()
+    tap(marker('Isca 3'))
+
+    fireEvent.pointerDown(marker('Isca 4'))
+
+    expect(sitePanel('Isca 3')).not.toBeNull()
+  })
+
+  test('the X: closed, and the focus back to its marker', async () => {
+    await shown()
+    tap(marker('Isca 3'))
+
+    tap(within(openPanel('Isca 3')).getByRole('button', { name: ptBR.map.panelClose }))
+
+    expect(anySitePanel()).toBeNull()
+    expect(handle.focusItem).toHaveBeenCalledExactlyOnceWith('s-3')
+  })
+
+  test('Escape inside it: closed, and the focus back to the stack its site is in', async () => {
+    await shown()
+    tap(stackButton())
+    tap(screen.getByRole('button', { name: 'Isca 2 Armada · desde 03/11' }))
+    expect(lastProps()?.openSite).toBe('s-2')
+
+    fireEvent.keyDown(within(openPanel('Isca 2')).getByRole('button', { name: ptBR.map.panelHistory }), { key: 'Escape' })
+
+    expect(anySitePanel()).toBeNull()
+    expect(handle.focusItem).toHaveBeenCalledExactlyOnceWith('stack:s-1,s-2')
+  })
+
+  test('a press on the map outside it closes it; a press inside it does not', async () => {
+    await shown()
+    tap(marker('Isca 3'))
+
+    fireEvent.pointerDown(within(openPanel('Isca 3')).getByRole('heading', { name: 'Isca 3' }))
+    expect(sitePanel('Isca 3')).not.toBeNull()
+
+    fireEvent.pointerDown(screen.getByTestId('map'))
+    expect(anySitePanel()).toBeNull()
+  })
+
+  test('opening a stack closes it', async () => {
+    const { onOpenSiteChange } = await shown()
+    tap(marker('Isca 3'))
+
+    tap(stackButton())
+
+    expect(anySitePanel()).toBeNull()
+    expect(screen.getByRole('region', { name: '2 iscas no mesmo ponto' })).toBeTruthy()
+    expect(onOpenSiteChange.mock.calls).toEqual([['s-3'], [null]])
+  })
+
+  test('a stacked open site: the map gets its id, and the stack keeps its own openStack', async () => {
+    await shown('s-1')
+
+    expect(sitePanel('Isca 1')).not.toBeNull()
+    expect(lastProps()?.openSite).toBe('s-1')
+    expect(lastProps()?.openStack).toBeNull()
+  })
+
+  test('a sync that removes the open site: no panel, and onOpenSiteChange(null) once', async () => {
+    const { store, onOpenSiteChange } = await shown()
+    tap(marker('Isca 3'))
+
+    await act(async () => {
+      await project(store, [site('s-1', 'Isca 1'), site('s-2', 'Isca 2')])
+    })
+
+    expect(await screen.findByText('Apiário da Serra · 2 iscas')).toBeTruthy()
+    expect(anySitePanel()).toBeNull()
+    expect(onOpenSiteChange.mock.calls).toEqual([['s-3'], [null]])
+    expect(lastProps()?.openSite).toBeNull()
+  })
+
+  test('reveal: with the open site\'s key when it opens, and when it switches', async () => {
+    await shown()
+    expect(handle.reveal).not.toHaveBeenCalled()
+
+    tap(marker('Isca 3'))
+    // jsdom has no layout: every box measures 0.
+    expect(handle.reveal).toHaveBeenLastCalledWith('s-3', { top: 0, bottom: 0 })
+
+    tap(stackButton())
+    tap(screen.getByRole('button', { name: 'Isca 1 Armada · desde 03/11' }))
+    // The site panel, then the stack panel (decision Y7-b), then the stacked site's panel.
+    expect(handle.reveal.mock.calls).toEqual([
+      ['s-3', { top: 0, bottom: 0 }],
+      ['stack:s-1,s-2', { top: 0, bottom: 0 }],
+      ['stack:s-1,s-2', { top: 0, bottom: 0 }],
+    ])
+  })
+
+  test.each([
+    ['s-4', 's-4'],
+    ['s-2', 'stack:s-1,s-2'],
+  ])('reveal: mounted with %s already open (back from Record or Site), with key %s', async (open, key) => {
+    await shown(open)
+
+    expect(handle.reveal).toHaveBeenCalledExactlyOnceWith(key, { top: 0, bottom: 0 })
+  })
+
+  test('a type button calls onRecord with the site and the type; "Ver histórico completo" calls onOpenHistory', async () => {
+    const { onRecord, onOpenHistory } = await shown()
+    tap(marker('Isca 3'))
+    const panel = openPanel('Isca 3')
+
+    tap(within(panel).getByRole('button', { name: ptBR.sites.eventTypes.INSPECTED }))
+    tap(within(panel).getByRole('button', { name: ptBR.map.panelHistory }))
+
+    expect(onRecord).toHaveBeenCalledExactlyOnceWith('s-3', 'INSPECTED')
+    expect(onOpenHistory).toHaveBeenCalledExactlyOnceWith('s-3')
+    // The map writes nothing: the panel only navigates.
+    expect(sitePanel('Isca 3')).not.toBeNull()
+  })
+})
+
+describe('the site panel content (slice F4-7)', () => {
+  const REJECTION = { status: 409, code: 'INVALID_EVENT_SEQUENCE' } as const
+
+  /** A local date and time as a history instant: the expected texts hold in any time zone. */
+  function at(day: number, hour = 10): HistoryInstant {
+    const instant = toHistoryInstant(new Date(2026, 10, day, hour, 0).toISOString())
+    if (instant === null) throw new Error('not an instant')
+    return instant
+  }
+
+  function event(id: string, type: BaitSiteEventType, occurredAt: HistoryInstant): LocalEvent {
+    return { id, projectId: P, baitSiteId: 's-1', type, occurredAt, speciesId: null, identifiedEventId: null, recordedAt: '2026-11-20T12:00:00Z' }
+  }
+
+  /** Project "Apiário da Serra" with s-1 "Isca 1" and these events, its panel open. */
+  async function panelWith(events: LocalEvent[], more: (store: LocalStore) => Promise<void> = async () => {}) {
+    const rendered = await setup(async (store) => {
+      await store.replaceProjects([{ id: P, name: 'Apiário da Serra', role: 'OWNER', createdAt: '2026-11-01T12:00:00Z' }])
+      await store.replaceProjectSnapshot(P, { baitSites: [site('s-1', 'Isca 1')], events, species: [] })
+      await more(store)
+    }, null, 's-1')
+    const panel = await screen.findByRole('region', { name: 'Isca 1' })
+    return { ...rendered, panel }
+  }
+
+  const TYPE_LABELS = new Set<string>(Object.values(ptBR.sites.eventTypes))
+  const typeButtons = (panel: HTMLElement) =>
+    within(panel)
+      .queryAllByRole('button')
+      .map((button) => button.textContent ?? '')
+      .filter((label) => TYPE_LABELS.has(label))
+  const recentRows = (panel: HTMLElement) => within(panel).queryAllByRole('listitem').map((item) => item.textContent)
+
+  test('the status line: the status mark, then siteSummary', async () => {
+    const { panel } = await panelWith([event('e-1', 'INSTALLED', at(3)), event('e-2', 'CAPTURED', at(10))])
+
+    const line = within(panel).getByText('Capturada · desde 10/11')
+    expect(line.firstElementChild?.classList.contains('status-mark--captured')).toBe(true)
+  })
+
+  test.each([
+    ['active', [event('e-1', 'INSTALLED', at(3)), event('e-2', 'ACTIVITY', at(5))], ['Atividade', 'Captura', 'Retirada', 'Inspeção']],
+    ['captured', [event('e-1', 'INSTALLED', at(3)), event('e-2', 'CAPTURED', at(10))], ['Perda', 'Coleta', 'Inspeção']],
+    ['empty', [], ['Instalação']],
+  ])("%s: the recordable types, in recordableEventTypes' order", async (_name, events, labels) => {
+    const { panel } = await panelWith(events)
+
+    expect(within(panel).getByRole('heading', { name: ptBR.sites.recordHeading })).toBeTruthy()
+    expect(typeButtons(panel)).toEqual(labels)
+  })
+
+  test('a site rejection: its text and the panel hint, no type button', async () => {
+    const { panel } = await panelWith([event('e-1', 'INSTALLED', at(3))], async (store) => {
+      const item = await store.enqueue({
+        kind: 'recordEvent',
+        projectId: P,
+        baitSiteId: 's-1',
+        eventId: 'e-2',
+        type: 'INSPECTED',
+        occurredAt: at(12, 15),
+        speciesId: null,
+        identifiedEventId: null,
+      })
+      await store.markRejected(item.seq, REJECTION)
+    })
+
+    expect(within(panel).getByText('Não foi possível salvar: Inspeção de 12/11, 15:00.')).toBeTruthy()
+    expect(within(panel).getByText(ptBR.map.panelRejectionHint)).toBeTruthy()
+    expect(typeButtons(panel)).toEqual([])
+    expect(within(panel).queryByRole('heading', { name: ptBR.sites.recordHeading })).toBeNull()
+  })
+
+  test('a project rejection: its text, no type button', async () => {
+    const { panel } = await panelWith([event('e-1', 'INSTALLED', at(3))], async (store) => {
+      const item = await store.enqueue({ kind: 'createProject', projectId: P, name: 'Apiário da Serra' })
+      await store.markRejected(item.seq, REJECTION)
+    })
+
+    expect(within(panel).getByText(ptBR.sites.projectRejected)).toBeTruthy()
+    expect(within(panel).queryByText(ptBR.map.panelRejectionHint)).toBeNull()
+    expect(typeButtons(panel)).toEqual([])
+  })
+
+  test('an invalid history: no type button, "Histórico inválido" in the status line', async () => {
+    const { panel } = await panelWith([event('e-1', 'INSTALLED', at(3)), event('e-2', 'LOST', at(4))])
+
+    expect(within(panel).getByText('Histórico inválido · desde 04/11')).toBeTruthy()
+    expect(typeButtons(panel)).toEqual([])
+    expect(within(panel).queryByRole('heading', { name: ptBR.sites.recordHeading })).toBeNull()
+  })
+
+  test('the latest events: three of five, newest first, no "Anular"', async () => {
+    const { panel } = await panelWith([
+      event('e-1', 'INSTALLED', at(3)),
+      event('e-2', 'ACTIVITY', at(5)),
+      event('e-3', 'INSPECTED', at(6)),
+      event('e-4', 'INSPECTED', at(7)),
+      event('e-5', 'CAPTURED', at(10)),
+    ])
+
+    expect(within(panel).getByRole('heading', { name: ptBR.map.panelRecent })).toBeTruthy()
+    expect(recentRows(panel)).toEqual(['Captura · 10/11, 10:00', 'Inspeção · 07/11, 10:00', 'Inspeção · 06/11, 10:00'])
+    expect(within(panel).queryByRole('button', { name: ptBR.sites.voidAction })).toBeNull()
+  })
+
+  test('no event: "Nenhum registro"', async () => {
+    const { panel } = await panelWith([])
+
+    expect(recentRows(panel)).toEqual([])
+    expect(within(panel).getByText(ptBR.sites.emptyHistory)).toBeTruthy()
   })
 })

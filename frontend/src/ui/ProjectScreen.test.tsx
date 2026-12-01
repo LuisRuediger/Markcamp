@@ -156,7 +156,7 @@ describe('rejected site', () => {
     })
 
     const item = await row('Isca 1')
-    expect(within(item).getByText('O servidor recusou o registro: Atividade de 12/11, 15:30')).toBeTruthy()
+    expect(within(item).getByText('Não foi possível salvar: Atividade de 12/11, 15:30.')).toBeTruthy()
     expect(item.textContent).not.toContain(ptBR.sites.pendingMark)
   })
 
@@ -170,7 +170,7 @@ describe('rejected site', () => {
       await rejected(store, { kind: 'voidEvent', projectId: P, baitSiteId: 's-1', eventId: 'e-2' })
     })
 
-    expect(within(await row('Isca 1')).getByText('O servidor recusou a anulação: Captura de 13/11, 08:05')).toBeTruthy()
+    expect(within(await row('Isca 1')).getByText('Não foi possível anular: Captura de 13/11, 08:05.')).toBeTruthy()
   })
 
   test('an event that is nowhere: the generic text', async () => {

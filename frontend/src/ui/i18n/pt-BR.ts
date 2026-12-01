@@ -38,7 +38,8 @@ export const ptBR = {
   },
   sync: {
     syncing: 'Sincronizando…',
-    offline: 'Sem conexão com o servidor. Seus registros ficam no aparelho',
+    // No final period: Ajustes appends ". N registros aguardando envio" when something is waiting.
+    offline: 'Sem conexão agora. Seus registros ficam guardados no celular e são enviados sozinhos quando ela voltar',
     // "registros", not "projetos": the same text holds when bait sites and events are queued.
     pending: (count: number) => (count === 1 ? '1 registro aguardando envio' : `${count} registros aguardando envio`),
     notYet: 'Ainda não sincronizado',
@@ -53,8 +54,8 @@ export const ptBR = {
     nameLabel: 'Nome do projeto',
     create: 'Criar projeto',
     pendingMark: 'aguardando envio',
-    rejectedName: 'O servidor recusou o nome deste projeto (não pode ficar em branco nem passar de 100 caracteres)',
-    rejectedOther: 'O servidor recusou este projeto',
+    rejectedName: 'Não foi possível salvar este projeto: o nome não pode ficar em branco nem passar de 100 caracteres.',
+    rejectedOther: 'Não foi possível salvar este projeto.',
     discard: 'Descartar',
     confirmDiscard: 'Confirmar descarte',
     cancel: 'Cancelar',
@@ -93,13 +94,19 @@ export const ptBR = {
     stackLabel: (count: number) => `${count} iscas no mesmo ponto`,
     stackTitle: (count: number) => `${count} iscas no mesmo ponto`,
     stackClose: 'Fechar',
+    // The site panel (slice F4-7).
+    panelClose: 'Fechar',
+    panelRecent: 'Últimos registros',
+    panelHistory: 'Ver histórico completo',
+    panelRejectionHint:
+      'Abra o histórico completo e toque em “Tentar de novo”. Se não resolver, descarte e registre outra vez. Até lá, esta isca fica sem novos registros.',
   },
   sites: {
     loading: 'Carregando pontos…',
     empty: 'Nenhum ponto ainda',
     projectNotFound: 'Projeto não encontrado',
     newSite: 'Novo ponto',
-    projectRejected: 'Este projeto foi recusado pelo servidor. Resolva na lista de projetos.',
+    projectRejected: 'Este projeto não foi salvo. Resolva na tela Projetos antes de registrar nele.',
     status: {
       EMPTY: 'Vazia',
       ARMED: 'Armada',
@@ -121,10 +128,13 @@ export const ptBR = {
       IDENTIFIED: 'Identificação',
     } satisfies Record<BaitSiteEventType, string>,
     eventAt: (type: string, dayMonthTime: string) => `${type} de ${dayMonthTime}`,
-    rejectedSite: 'O servidor recusou este ponto',
-    rejectedRecord: (event: string) => `O servidor recusou o registro: ${event}`,
-    rejectedVoid: (event: string) => `O servidor recusou a anulação: ${event}`,
-    rejectedUnknown: 'O servidor recusou um registro deste ponto',
+    rejectedSite: 'Não foi possível salvar este ponto.',
+    // "Não foi possível salvar: X", not "X não foi salva": every event type's name is feminine
+    // today, but a masculine one later would make that sentence wrong with no compiler error.
+    rejectedRecord: (event: string) => `Não foi possível salvar: ${event}.`,
+    rejectedVoid: (event: string) => `Não foi possível anular: ${event}.`,
+    rejectedUnknown: 'Não foi possível salvar um registro desta isca.',
+    rejectionHint: 'Toque em “Tentar de novo”. Se não resolver, descarte e registre outra vez.',
     searching: 'Procurando sinal…',
     accuracy: (metres: number) => `Precisão: ${metres} m`,
     noSignal: 'Sem sinal de GPS por enquanto. Continue no lugar.',
@@ -143,7 +153,7 @@ export const ptBR = {
     recordHeading: 'Registrar',
     historyHeading: 'Histórico',
     emptyHistory: 'Nenhum registro',
-    siteBlocked: 'Há um registro deste ponto recusado pelo servidor. Resolva acima antes de registrar outro.',
+    siteBlocked: 'Resolva o registro que não foi salvo, acima, antes de registrar outro.',
     recordTitles: {
       INSTALLED: 'Registrar instalação',
       ACTIVITY: 'Registrar atividade',

@@ -2,7 +2,7 @@ import * as L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react'
 import type { GeoReading } from '../../core/ports'
-import { LOOK_PRIORITY, STACK_ATTRIBUTE, type MapStack } from './mapGroups'
+import { LOOK_PRIORITY, MAP_ITEM_ATTRIBUTE, type MapStack } from './mapGroups'
 import { initialView, type MapMarker, type MapMarkerLook, type MapView } from './mapMarkers'
 import type { HeadingSource } from './useCompass'
 
@@ -66,11 +66,12 @@ const INNER = {
   invalid: '<span aria-hidden="true">?</span>',
 } satisfies Record<MapMarkerLook, string>
 
-function markerIcon(look: MapMarkerLook): L.DivIcon {
+function markerIcon(look: MapMarkerLook, open: boolean): L.DivIcon {
   // A custom className also drops Leaflet's default white box. The div is the 48 px touch
-  // area; the circle drawn inside it is smaller and lets touches through to the div.
+  // area; the circle drawn inside it is smaller and lets touches through to the div. Open: the
+  // site whose panel is open, ringed like the open stack (slice F4-7).
   return L.divIcon({
-    className: `map-marker map-marker--${look}`,
+    className: `map-marker map-marker--${look}${open ? ' map-marker--open' : ''}`,
     html: `<span class="map-marker__dot">${INNER[look]}</span>`,
     iconSize: [48, 48],
     iconAnchor: [24, 24],
@@ -81,8 +82,9 @@ function markerIcon(look: MapMarkerLook): L.DivIcon {
  * A stack (slice F4-6): a 52 px touch area with up to three circles offset diagonally, the
  * highest priority in front, and a "×N" badge. Each circle carries the site markers' look
  * class, so the colours cannot drift from theirs; the stack's own CSS only sizes and places it.
+ * Ringed: its panel is open, or the open site panel's site is in it (slice F4-7).
  */
-function stackIcon(stack: MapStack, open: boolean): L.DivIcon {
+function stackIcon(stack: MapStack, ringed: boolean): L.DivIcon {
   // Drawn back to front: the last one in the HTML is in front.
   const circles = stack.looks
     .map(
@@ -93,7 +95,7 @@ function stackIcon(stack: MapStack, open: boolean): L.DivIcon {
     .reverse()
     .join('')
   return L.divIcon({
-    className: open ? 'map-stack map-stack--open' : 'map-stack',
+    className: ringed ? 'map-stack map-stack--open' : 'map-stack',
     html: `${circles}<span class="map-stack__badge" aria-hidden="true">×${stack.count}</span>`,
     iconSize: [52, 52],
     iconAnchor: [26, 26],
@@ -108,6 +110,9 @@ function stackIcon(stack: MapStack, open: boolean): L.DivIcon {
  */
 const PRIORITY_Z_STEP = 100
 
+/** reveal() leaves an item alone while it is at least this far inside the visible strip. */
+const REVEAL_MARGIN_PX = 32
+
 /** A site marker or a stack, as the map draws it: one keyed sync for both. */
 interface Drawn {
   /** A site's id, or a stack's key ("stack:…", never a bare id). */
@@ -117,8 +122,8 @@ interface Drawn {
   readonly label: string
   /** Whatever the icon is drawn from: a change rebuilds the icon. */
   readonly look: string
-  /** A stack's aria-expanded; null for a site. */
-  readonly expanded: boolean | null
+  /** Its aria-expanded: a site's panel, or a stack's own panel (never the site panel of a member). */
+  readonly expanded: boolean
   readonly zIndexOffset: number
   readonly icon: () => L.DivIcon
   /** What a click, Enter or Space does. */
@@ -133,19 +138,17 @@ interface MarkerEntry {
 }
 
 /**
- * The icon's element gets the accessible name, a stack's state and the keyboard handler again
- * after every setIcon: Leaflet may give it a new element (it reuses the old div for a divIcon,
- * and then the same listener is not added twice).
+ * The icon's element gets the accessible name, its state, the map item attribute and the
+ * keyboard handler again after every setIcon: Leaflet may give it a new element (it reuses the
+ * old div for a divIcon, and then the same listener is not added twice).
  */
 function decorate(entry: MarkerEntry) {
   const element = entry.marker.getElement()
   if (element === undefined) return
   const { label, expanded } = entry.current
   element.setAttribute('aria-label', label)
-  if (expanded !== null) {
-    element.setAttribute('aria-expanded', String(expanded))
-    element.setAttribute(STACK_ATTRIBUTE, '')
-  }
+  element.setAttribute('aria-expanded', String(expanded))
+  element.setAttribute(MAP_ITEM_ATTRIBUTE, '')
   element.addEventListener('keydown', entry.onKeyDown)
 }
 
@@ -204,6 +207,13 @@ export interface LeafletMapHandle {
   center(): { latitude: number; longitude: number } | null
   /** Focuses a site's or a stack's element by its key; nothing when it is not on the map (slice F4-6). */
   focusItem(key: string): void
+  /**
+   * Pans the map vertically, without zooming, so the item with this key (a site's id or a
+   * stack's key) is in the middle of the strip left between `insets.top` and `insets.bottom`
+   * pixels from the map's edges; nothing when it is already 32 px inside it, or not on the map
+   * (slice F4-7: the site panel must not cover its site).
+   */
+  reveal(key: string, insets: { top: number; bottom: number }): void
 }
 
 export interface LeafletMapProps {
@@ -212,6 +222,11 @@ export interface LeafletMapProps {
   stacks: readonly MapStack[]
   /** The open stack's key: its element is expanded and ringed. null: none open. */
   openStack: string | null
+  /**
+   * The site whose panel is open (slice F4-7): its marker is expanded and ringed, or, inside a
+   * stack, that stack is ringed (its aria-expanded stays its own panel's). null: none open.
+   */
+  openSite: string | null
   /** Thunderforest API key, from main.tsx. Goes only into the tile URL; never logged. */
   tileApiKey: string
   /**
@@ -235,6 +250,7 @@ function LeafletMap({
   markers,
   stacks,
   openStack,
+  openSite,
   tileApiKey,
   startView,
   onSelect,
@@ -353,6 +369,17 @@ function LeafletMap({
       focusItem(key) {
         entriesRef.current.get(key)?.marker.getElement()?.focus()
       },
+      reveal(key, insets) {
+        const map = mapRef.current
+        const entry = entriesRef.current.get(key)
+        if (map === null || entry === undefined) return
+        const { y } = map.latLngToContainerPoint(entry.marker.getLatLng())
+        const top = insets.top
+        const bottom = map.getSize().y - insets.bottom
+        if (y >= top + REVEAL_MARGIN_PX && y <= bottom - REVEAL_MARGIN_PX) return
+        // Positive dy moves the view down, so the item goes up by dy on the screen.
+        map.panBy([0, y - (top + bottom) / 2])
+      },
     }),
     [],
   )
@@ -365,30 +392,32 @@ function LeafletMap({
     const entries = entriesRef.current
     const wanted = new Set<string>()
     const drawn: Drawn[] = [
-      ...markers.map(
-        (site): Drawn => ({
+      ...markers.map((site): Drawn => {
+        const open = site.id === openSite
+        return {
           key: site.id,
           latitude: site.latitude,
           longitude: site.longitude,
           label: site.label,
-          look: site.look,
-          expanded: null,
+          look: `${site.look}${open ? ' open' : ''}`,
+          expanded: open,
           zIndexOffset: PRIORITY_Z_STEP * LOOK_PRIORITY[site.look],
-          icon: () => markerIcon(site.look),
+          icon: () => markerIcon(site.look, open),
           select: () => latest.current.onSelect(site.id),
-        }),
-      ),
+        }
+      }),
       ...stacks.map((stack): Drawn => {
         const open = stack.key === openStack
+        const ringed = open || (openSite !== null && stack.ids.includes(openSite))
         return {
           key: stack.key,
           latitude: stack.latitude,
           longitude: stack.longitude,
           label: stack.label,
-          look: `${stack.looks.join(' ')} ${stack.count}${open ? ' open' : ''}`,
+          look: `${stack.looks.join(' ')} ${stack.count}${ringed ? ' open' : ''}`,
           expanded: open,
           zIndexOffset: PRIORITY_Z_STEP * stack.priority,
-          icon: () => stackIcon(stack, open),
+          icon: () => stackIcon(stack, ringed),
           select: () => latest.current.onSelectStack(stack.ids),
         }
       }),
@@ -439,7 +468,7 @@ function LeafletMap({
       entries.delete(key)
     }
     // tileApiKey: a new key recreates the map (above), and the new map starts with no marker.
-  }, [markers, stacks, openStack, tileApiKey])
+  }, [markers, stacks, openStack, openSite, tileApiKey])
 
   // The position: created on the first one, moved on the next ones, removed on null.
   useEffect(() => {

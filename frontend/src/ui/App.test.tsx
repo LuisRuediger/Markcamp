@@ -206,8 +206,12 @@ describe('navigation', () => {
   const newSiteHeading = () => screen.queryByRole('heading', { name: ptBR.sites.newSite })
   const newProjectHeading = () => screen.queryByRole('heading', { name: ptBR.projects.newProject })
   const settingsHeading = () => screen.queryByRole('heading', { name: ptBR.settings.title })
-  const siteHeading = () => screen.queryByRole('heading', { name: 'Isca 1' })
+  /** The Site screen's title (level 1): the site panel's is a level 2 heading with the same name. */
+  const siteHeading = () => screen.queryByRole('heading', { level: 1, name: 'Isca 1' })
+  const findSiteHeading = () => screen.findByRole('heading', { level: 1, name: 'Isca 1' })
   const recordHeading = () => screen.queryByRole('heading', { name: 'Registrar inspeção' })
+  /** The site panel over the map (slice F4-7). */
+  const sitePanel = () => screen.queryByRole('region', { name: 'Isca 1' })
 
   /** The zoom of the tiles the map asked for. */
   function tileZoom(): number {
@@ -227,6 +231,13 @@ describe('navigation', () => {
   async function openProject() {
     click('Apiário')
     await screen.findByText('Apiário · 2 iscas')
+  }
+
+  /** The map of Apiário, then the panel of Isca 1. */
+  async function openPanel() {
+    await openProject()
+    click('Isca 1, Armada')
+    expect(sitePanel()).not.toBeNull()
   }
 
   async function openList() {
@@ -268,12 +279,18 @@ describe('navigation', () => {
     expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
   })
 
-  test('a marker opens the Site screen; Voltar goes back to the map', async () => {
+  test('a marker opens the site panel; "Ver histórico completo" opens the Site screen; Voltar goes back to the map with the panel open', async () => {
     await renderReady()
     await openProject()
 
     click('Isca 1, Armada')
-    expect(await screen.findByRole('heading', { name: 'Isca 1' })).toBeTruthy()
+    expect(sitePanel()).not.toBeNull()
+    // Still the map: the panel is over it.
+    expect(mapShown()).toBe(true)
+    expect(siteHeading()).toBeNull()
+
+    click(ptBR.map.panelHistory)
+    expect(await findSiteHeading()).toBeTruthy()
     expect(mapShown()).toBe(false)
     // No bar on Site.
     expect(screen.queryByRole('navigation')).toBeNull()
@@ -281,6 +298,7 @@ describe('navigation', () => {
     back()
     expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
     expect(siteHeading()).toBeNull()
+    expect(sitePanel()).not.toBeNull()
   })
 
   test('a site on the Lista opens the Site screen; Voltar goes back to the Lista', async () => {
@@ -289,7 +307,7 @@ describe('navigation', () => {
     expect(listHeading()).toBeTruthy()
 
     click('Isca 1')
-    await screen.findByRole('heading', { name: 'Isca 1' })
+    await findSiteHeading()
     expect(listHeading()).toBeNull()
 
     back()
@@ -490,9 +508,10 @@ describe('navigation', () => {
     zoomIn()
     expect(tileZoom()).toBe(18)
 
-    // Through the Site screen and back.
+    // Through the panel, the Site screen and back.
     click('Isca 1, Armada')
-    await screen.findByRole('heading', { name: 'Isca 1' })
+    click(ptBR.map.panelHistory)
+    await findSiteHeading()
     back()
     await screen.findByText('Apiário · 2 iscas')
     expect(tileZoom()).toBe(18)
@@ -535,6 +554,52 @@ describe('navigation', () => {
     expect(await screen.findByText(ptBR.projects.empty)).toBeTruthy()
     // No current project either: the previous session's project is not one tap away.
     expect(screen.getByRole<HTMLButtonElement>('button', { name: ptBR.nav.map }).disabled).toBe(true)
+  })
+
+  describe('the site panel kept in memory (decision Y8 of slice F4-7)', () => {
+    test.each([
+      ['Lista', () => click(ptBR.nav.list)],
+      ['Projetos', () => click(ptBR.nav.projects)],
+      ['Ajustes', () => click(ptBR.nav.settings)],
+    ])('leaving by %s and coming back by Mapa: no panel', async (_name, leave) => {
+      await renderReady()
+      await openPanel()
+
+      leave()
+      expect(mapShown()).toBe(false)
+      click(ptBR.nav.map)
+
+      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(sitePanel()).toBeNull()
+    })
+
+    test('leaving by the + (Novo ponto) and coming back by Voltar: no panel', async () => {
+      await renderReady()
+      await openPanel()
+
+      click(ptBR.sites.newSite)
+      expect(newSiteHeading()).toBeTruthy()
+      back()
+
+      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(sitePanel()).toBeNull()
+    })
+
+    test('a new session: no panel', async () => {
+      const { local } = await renderReady()
+      await openPanel()
+
+      // The next session opens on its own last project's map: the same project here.
+      const next = createReadyLocalSession(await populatedStore(PROJECT_ID))
+      const nextSnapshot = next.local.getSnapshot()
+      act(() => {
+        local.setSnapshot({ status: 'none' })
+        local.setSnapshot(nextSnapshot)
+      })
+
+      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(sitePanel()).toBeNull()
+    })
   })
 
   describe('the compass on/off (slice F4-5)', () => {
@@ -721,13 +786,14 @@ describe('navigation', () => {
   })
 
   describe('Site and Record screens (decision L2 of slice F3-3a)', () => {
+    /** The Site screen of Isca 1, through the map's panel and "Ver histórico completo". */
     async function openSite() {
-      await openProject()
-      click('Isca 1, Armada')
-      await screen.findByRole('heading', { name: 'Isca 1' })
+      await openPanel()
+      click(ptBR.map.panelHistory)
+      await findSiteHeading()
     }
 
-    test('a type button opens Record; Voltar twice goes back to the map', async () => {
+    test('from the Site screen, a type button opens Record; Voltar goes back to the Site screen, then to the map', async () => {
       await renderReady()
 
       await openSite()
@@ -736,23 +802,53 @@ describe('navigation', () => {
       expect(siteHeading()).toBeNull()
 
       back()
-      expect(await screen.findByRole('heading', { name: 'Isca 1' })).toBeTruthy()
+      expect(await findSiteHeading()).toBeTruthy()
       expect(recordHeading()).toBeNull()
 
       back()
       expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
       expect(siteHeading()).toBeNull()
+      expect(sitePanel()).not.toBeNull()
+    })
+
+    test('from the panel, a type button opens Record; Voltar goes back to the map with the panel open', async () => {
+      await renderReady()
+      await openPanel()
+
+      click(ptBR.sites.eventTypes.INSPECTED)
+      expect(recordHeading()).toBeTruthy()
+      expect(mapShown()).toBe(false)
+
+      back()
+      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(recordHeading()).toBeNull()
+      expect(siteHeading()).toBeNull()
+      expect(sitePanel()).not.toBeNull()
+    })
+
+    test("'queued' on Record opened from the panel goes back to the map with the panel open", async () => {
+      const { local } = await renderReady()
+      await openPanel()
+      click(ptBR.sites.eventTypes.INSPECTED)
+      await screen.findByRole('heading', { name: 'Registrar inspeção' })
+
+      click(ptBR.sites.save)
+
+      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(sitePanel()).not.toBeNull()
+      expect(local.submit).toHaveBeenCalledOnce()
+      expect(local.submit.mock.calls[0]?.[0]).toMatchObject({ kind: 'recordEvent', baitSiteId: 's-1', type: 'INSPECTED' })
     })
 
     test('from the Lista, Record then Voltar twice goes back to the Lista', async () => {
       await renderReady()
       await openList()
       click('Isca 1')
-      await screen.findByRole('heading', { name: 'Isca 1' })
+      await findSiteHeading()
 
       click(ptBR.sites.eventTypes.INSPECTED)
       back()
-      await screen.findByRole('heading', { name: 'Isca 1' })
+      await findSiteHeading()
       back()
 
       expect(listHeading()).toBeTruthy()
@@ -766,7 +862,7 @@ describe('navigation', () => {
 
       click(ptBR.sites.save)
 
-      expect(await screen.findByRole('heading', { name: 'Isca 1' })).toBeTruthy()
+      expect(await findSiteHeading()).toBeTruthy()
       expect(recordHeading()).toBeNull()
       expect(local.submit).toHaveBeenCalledOnce()
       expect(local.submit.mock.calls[0]?.[0]).toMatchObject({ kind: 'recordEvent', baitSiteId: 's-1', type: 'INSPECTED' })

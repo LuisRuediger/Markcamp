@@ -4,7 +4,7 @@ import { createRef, StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { GeoReading } from '../../core/ports'
 import LeafletMap, { type LeafletMapHandle, type LeafletMapProps } from './LeafletMap'
-import { LOOK_PRIORITY, projectAtStackZoom, stackKey, type MapStack } from './mapGroups'
+import { LOOK_PRIORITY, MAP_ITEM_ATTRIBUTE, projectAtStackZoom, stackKey, type MapStack } from './mapGroups'
 import type { MapMarker } from './mapMarkers'
 import type { HeadingSource } from './useCompass'
 
@@ -41,12 +41,20 @@ function setup(
   const onSelectStack = vi.fn<(ids: readonly string[]) => void>()
   const onViewChange = vi.fn<LeafletMapProps['onViewChange']>()
   const ref = createRef<LeafletMapHandle>()
-  let current: { markers: readonly MapMarker[]; position: GeoReading | null; heading: HeadingSource | null; stacks: readonly MapStack[]; openStack: string | null } = {
+  let current: {
+    markers: readonly MapMarker[]
+    position: GeoReading | null
+    heading: HeadingSource | null
+    stacks: readonly MapStack[]
+    openStack: string | null
+    openSite: string | null
+  } = {
     markers,
     position,
     heading,
     stacks,
     openStack: null,
+    openSite: null,
   }
   const element = () => (
     <StrictMode>
@@ -55,6 +63,7 @@ function setup(
         markers={current.markers}
         stacks={current.stacks}
         openStack={current.openStack}
+        openSite={current.openSite}
         tileApiKey={KEY}
         startView={startView}
         onSelect={onSelect}
@@ -84,6 +93,7 @@ function setup(
     rerenderStacks: (next: readonly MapStack[], openStack: string | null = null) => rerender({ stacks: next, openStack }),
     rerenderPosition: (next: GeoReading | null) => rerender({ position: next }),
     rerenderHeading: (next: HeadingSource | null) => rerender({ heading: next }),
+    rerenderOpenSite: (next: string | null, openStack: string | null = null) => rerender({ openSite: next, openStack }),
   }
 }
 
@@ -727,5 +737,133 @@ describe('stacks (slice F4-6)', () => {
     expect(document.activeElement).toBe(markerButton('Isca 1, armed'))
     handle().focusItem('nothing')
     expect(document.activeElement).toBe(markerButton('Isca 1, armed'))
+  })
+})
+
+describe('the site panel on the map (slice F4-7)', () => {
+  function stack(ids: readonly string[], latitude = -27.3, longitude = -49.3): MapStack {
+    return {
+      key: stackKey(ids),
+      ids,
+      latitude,
+      longitude,
+      looks: ['armed', 'armed'],
+      count: ids.length,
+      label: `${ids.length} iscas no mesmo ponto`,
+      priority: LOOK_PRIORITY.armed,
+    }
+  }
+
+  const S = stack(['s-8', 's-9'])
+  const stackButton = () => screen.getByRole('button', { name: '2 iscas no mesmo ponto' })
+
+  test('every site marker and every stack element carries the map item attribute', () => {
+    setup([A, B], null, null, null, [S])
+
+    const items = screen.getAllByRole('button')
+    expect(items).toHaveLength(3)
+    for (const item of items) {
+      expect(item.hasAttribute(MAP_ITEM_ATTRIBUTE)).toBe(true)
+    }
+    // The attribute the map screen looks for, on the real elements.
+    expect(document.querySelectorAll('[data-map-item]')).toHaveLength(3)
+  })
+
+  test('a lone open site: its marker expanded and ringed, on the same element; the others not expanded', () => {
+    const { rerenderOpenSite } = setup([A, B], null, null, null, [S])
+    const before = markerButton('Isca 1, armed')
+    expect(before.getAttribute('aria-expanded')).toBe('false')
+    expect(before.classList.contains('map-marker--open')).toBe(false)
+
+    rerenderOpenSite('1')
+
+    const open = markerButton('Isca 1, armed')
+    expect(open).toBe(before)
+    expect(open.getAttribute('aria-expanded')).toBe('true')
+    expect(open.classList.contains('map-marker--open')).toBe(true)
+    // Its look and the map item attribute survive the new icon.
+    expect(open.classList.contains('map-marker--armed')).toBe(true)
+    expect(open.hasAttribute(MAP_ITEM_ATTRIBUTE)).toBe(true)
+    expect(markerButton('Isca 2, active').getAttribute('aria-expanded')).toBe('false')
+    expect(markerButton('Isca 2, active').classList.contains('map-marker--open')).toBe(false)
+    expect(stackButton().classList.contains('map-stack--open')).toBe(false)
+
+    rerenderOpenSite(null)
+    expect(open.getAttribute('aria-expanded')).toBe('false')
+    expect(open.classList.contains('map-marker--open')).toBe(false)
+  })
+
+  test("a stacked open site: the stack is ringed, its aria-expanded stays its own panel's", () => {
+    const { rerenderOpenSite } = setup([A, B], null, null, null, [S])
+    const before = stackButton()
+
+    rerenderOpenSite('s-9')
+
+    expect(stackButton()).toBe(before)
+    expect(before.classList.contains('map-stack--open')).toBe(true)
+    expect(before.getAttribute('aria-expanded')).toBe('false')
+    for (const label of ['Isca 1, armed', 'Isca 2, active']) {
+      expect(markerButton(label).getAttribute('aria-expanded')).toBe('false')
+    }
+
+    // Its own panel open as well: expanded then.
+    rerenderOpenSite('s-9', S.key)
+    expect(before.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  describe('reveal', () => {
+    // A at the centre of the 400 × 400 map: y = 200.
+    const AT_A = { latitude: A.latitude, longitude: A.longitude, zoom: 15 }
+
+    /** The item's y in the container, from the map's centre, as Leaflet projects it. */
+    function containerY(item: { latitude: number; longitude: number }, center: { latitude: number; longitude: number }, zoom: number) {
+      const project = (latitude: number, longitude: number) => L.CRS.EPSG3857.latLngToPoint(L.latLng(latitude, longitude), zoom).y
+      return 200 + project(item.latitude, item.longitude) - project(center.latitude, center.longitude)
+    }
+
+    test('an item under the panel: the map pans up, zoom unchanged, and the item ends inside the strip', async () => {
+      const { handle, onViewChange } = setup([A], AT_A)
+      const panBy = vi.spyOn(L.Map.prototype, 'panBy')
+
+      // The strip is 0 to 150: y = 200 is under the panel.
+      handle().reveal('1', { top: 0, bottom: 250 })
+
+      expect(panBy).toHaveBeenCalledOnce()
+      expect(panBy.mock.calls[0]?.[0]).toEqual([0, 125])
+      // The default animation: moveend, and so onViewChange, when it ends.
+      await vi.waitFor(() => expect(onViewChange).toHaveBeenCalled())
+      const view = onViewChange.mock.calls.at(-1)?.[0]
+      if (view === undefined) throw new Error('no view')
+      expect(view.zoom).toBe(15)
+      expect(view.latitude).not.toBeCloseTo(A.latitude, 6)
+      // x unchanged, to within Leaflet's rounding of the pane to whole pixels (about 5 m here).
+      expect(view.longitude).toBeCloseTo(A.longitude, 4)
+      const y = containerY(A, view, 15)
+      expect(y).toBeCloseTo(75, 0)
+      expect(y).toBeGreaterThan(32)
+      expect(y).toBeLessThan(150 - 32)
+    })
+
+    test('an item already inside the strip: no move', () => {
+      const { handle, onViewChange } = setup([A], AT_A)
+      const panBy = vi.spyOn(L.Map.prototype, 'panBy')
+
+      // The strip is 0 to 300, its middle 150: y = 200 is off the middle but inside.
+      handle().reveal('1', { top: 0, bottom: 100 })
+
+      expect(panBy).not.toHaveBeenCalled()
+      expect(onViewChange).not.toHaveBeenCalled()
+      expect(handle().center()).toEqual({ latitude: expect.closeTo(A.latitude, 6), longitude: expect.closeTo(A.longitude, 6) })
+    })
+
+    test('an unknown key: no move', () => {
+      const { handle, onViewChange } = setup([A], AT_A)
+      const panBy = vi.spyOn(L.Map.prototype, 'panBy')
+
+      handle().reveal('nothing', { top: 0, bottom: 250 })
+
+      expect(panBy).not.toHaveBeenCalled()
+      expect(onViewChange).not.toHaveBeenCalled()
+    })
   })
 })

@@ -69,6 +69,7 @@ function SiteScreen({ projectId, baitSiteId, view, local, commands, onBack, onRe
                 text={rejectionText(site.rejection)}
                 seq={site.rejection.seq}
                 local={local}
+                hint={ptBR.sites.rejectionHint}
               />
             )}
 

@@ -11,9 +11,11 @@ interface RejectionActionsProps {
   /** The rejected item. The caller keys this component by it, so a new item starts unconfirmed. */
   seq: number
   local: Pick<LocalSession, 'retry' | 'discard'>
+  /** What to do about it, under the text (the Site screen's, slice F4-7). Nothing when absent. */
+  hint?: string
 }
 
-function RejectionActions({ text, seq, local }: RejectionActionsProps) {
+function RejectionActions({ text, seq, local, hint }: RejectionActionsProps) {
   const [confirming, setConfirming] = useState(false)
   const [failed, setFailed] = useState(false)
 
@@ -29,6 +31,7 @@ function RejectionActions({ text, seq, local }: RejectionActionsProps) {
   return (
     <>
       <p>{text}</p>
+      {hint !== undefined && <p>{hint}</p>}
       <button
         type="button"
         onClick={() => {

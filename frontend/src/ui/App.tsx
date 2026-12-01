@@ -44,6 +44,8 @@ type ReadySnapshot = Extract<LocalSessionSnapshot, { readonly status: 'ready' }>
 // the bottom bar; New site, Site and Record have "Voltar", which goes back to the screen they
 // were opened from (`from`). Record keeps its site's `from`, so the Site screen it returns to
 // still knows its own way back. New project opens only from Projects and goes back there.
+// Record opened from the map's site panel goes back to the map (`back`, slice F4-7), where the
+// panel reopens from `openSite`; opened from the Site screen, it goes back there.
 type SiteOrigin = 'map' | 'list'
 type Screen =
   | { readonly kind: 'projects' }
@@ -59,6 +61,8 @@ type Screen =
       readonly baitSiteId: string
       readonly type: RecordableType
       readonly from: SiteOrigin
+      /** Where its "Voltar" and "Salvar" go: the Site screen, or the map with the panel open. */
+      readonly back: 'site' | 'map'
     }
 
 const PROJECTS: Screen = { kind: 'projects' }
@@ -95,13 +99,19 @@ interface Nav {
    * comes back. Memory only: reopening the app, or a new session, starts with it off.
    */
   readonly compassOn: boolean
+  /**
+   * The site whose panel is open on its project's map (decision Y8 of slice F4-7), so coming
+   * back from Record or Site reopens it. Memory only, like mapView; any screen other than that
+   * project's map, Site or Record closes it.
+   */
+  readonly openSite: { readonly projectId: string; readonly baitSiteId: string } | null
 }
 
 /** Where a session opens, decided once per ready snapshot (slice F4-2b). Never a saved map view. */
 function startNav(snapshot: ReadySnapshot, start: Exclude<StartScreen, { readonly kind: 'deciding' }>): Nav {
   switch (start.kind) {
     case 'projects':
-      return { snapshot, screen: PROJECTS, currentProjectId: null, mapView: null, compassOn: false }
+      return { snapshot, screen: PROJECTS, currentProjectId: null, mapView: null, compassOn: false, openSite: null }
     case 'map':
       return {
         snapshot,
@@ -109,6 +119,7 @@ function startNav(snapshot: ReadySnapshot, start: Exclude<StartScreen, { readonl
         currentProjectId: start.projectId,
         mapView: null,
         compassOn: false,
+        openSite: null,
       }
   }
 }
@@ -164,12 +175,21 @@ function Ready({ store, local, commands, geolocation, heading, tileApiKey, appVe
   // project is remembered for the next start: here, not in the updater, which must stay pure
   // (StrictMode runs it twice). local.rememberProject is ui's only write outside the
   // localCommands commands, local.retry and local.discard; it never enters the queue.
+  // The site panel stays open only through its project's map, Site and Record screens (Y8):
+  // the bar, the +, Projetos, Ajustes, another project and New project close it.
   const go = (next: Screen) => {
     if ('projectId' in next && next.projectId !== currentProjectId) void local.rememberProject(next.projectId)
-    update((current) => ({
-      screen: next,
-      currentProjectId: 'projectId' in next ? next.projectId : current.currentProjectId,
-    }))
+    update((current) => {
+      const keepsPanel =
+        current.openSite !== null &&
+        (next.kind === 'map' || next.kind === 'site' || next.kind === 'record') &&
+        next.projectId === current.openSite.projectId
+      return {
+        screen: next,
+        currentProjectId: 'projectId' in next ? next.projectId : current.currentProjectId,
+        openSite: keepsPanel ? current.openSite : null,
+      }
+    })
   }
 
   /** A bar screen: the content, then the bar acting on the current project. */
@@ -217,6 +237,7 @@ function Ready({ store, local, commands, geolocation, heading, tileApiKey, appVe
     case 'map': {
       const { projectId } = screen
       const saved = state.mapView
+      const openSite = state.openSite
       return withNav(
         'map',
         // Keyed by project: another project's map is another Leaflet map, with its own start.
@@ -230,7 +251,12 @@ function Ready({ store, local, commands, geolocation, heading, tileApiKey, appVe
           onCompassChange={(on) => update(() => ({ compassOn: on }))}
           savedView={saved !== null && saved.projectId === projectId ? saved.view : null}
           onViewChange={(view) => update(() => ({ mapView: { projectId, view } }))}
-          onOpenSite={(baitSiteId) => go({ kind: 'site', projectId, baitSiteId, from: 'map' })}
+          openSiteId={openSite !== null && openSite.projectId === projectId ? openSite.baitSiteId : null}
+          onOpenSiteChange={(baitSiteId) =>
+            update(() => ({ openSite: baitSiteId === null ? null : { projectId, baitSiteId } }))
+          }
+          onRecord={(baitSiteId, type) => go({ kind: 'record', projectId, baitSiteId, type, from: 'map', back: 'map' })}
+          onOpenHistory={(baitSiteId) => go({ kind: 'site', projectId, baitSiteId, from: 'map' })}
         />,
       )
     }
@@ -268,13 +294,14 @@ function Ready({ store, local, commands, geolocation, heading, tileApiKey, appVe
           local={local}
           commands={commands}
           onBack={() => go(tabScreen(from, projectId))}
-          onRecord={(type) => go({ kind: 'record', projectId, baitSiteId, type, from })}
+          onRecord={(type) => go({ kind: 'record', projectId, baitSiteId, type, from, back: 'site' })}
         />
       )
     }
     case 'record': {
       const { projectId, baitSiteId, from } = screen
-      const back = () => go({ kind: 'site', projectId, baitSiteId, from })
+      const back = () =>
+        go(screen.back === 'map' ? { kind: 'map', projectId } : { kind: 'site', projectId, baitSiteId, from })
       return (
         <RecordEventScreen
           projectId={projectId}

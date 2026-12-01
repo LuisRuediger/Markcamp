@@ -20,7 +20,7 @@ interface RecordEventScreenProps {
   view: Observable<ProjectView>
   commands: Pick<LocalCommands, 'recordEvent'>
   onBack: () => void
-  /** The event is in the queue: back to the Site screen. */
+  /** The event is in the queue: back to where Record was opened from (the Site screen or the map). */
   onSaved: () => void
 }
 

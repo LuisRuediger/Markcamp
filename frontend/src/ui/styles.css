@@ -708,6 +708,162 @@ main.map-screen {
   color: var(--color-text-secondary);
 }
 
+/* The open site: the open stack's ring, sized for the 48 px marker (68 px, as the stack's is
+   52 + 16). Leaflet's .leaflet-marker-icon is position: absolute with a z-index, so the ring is
+   placed on the marker and stays behind its circle, as on the stack. */
+.map-marker--open::before {
+  content: '';
+  position: absolute;
+  inset: -10px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 3px solid var(--color-text);
+  background: rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+  z-index: -1;
+}
+
+/* The open site's panel (decisions Y3 and Y10 of slice F4-7): the stack panel's place, over
+   the centre button and the scale, leaving Leaflet's attribution visible under it (ADR 0007
+   decision 10). Values from the mockup's "F4-7 · Painel da isca". */
+.site-panel {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 22px;
+  z-index: 1;
+  max-height: min(410px, calc(100% - 140px - env(safe-area-inset-top)));
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 8px 16px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-radius: 20px;
+  background: var(--color-surface);
+  box-shadow: 0 6px 20px rgba(22, 32, 26, 0.25);
+}
+
+.site-panel p {
+  margin: 0;
+}
+
+.site-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-right: -8px;
+}
+
+.site-panel__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+/* It takes the focus on open only so a screen reader reads it: no ring on a heading. */
+.site-panel__title:focus {
+  outline: none;
+}
+
+/* 2 px under the header: the panel's 12 px gap minus 10. */
+.site-panel .site-panel__status {
+  margin: -10px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--color-text-secondary);
+}
+
+.site-panel .status-mark {
+  width: 22px;
+  height: 22px;
+  margin-right: 0;
+}
+
+.site-panel__heading {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.site-panel__types {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* Not honey: the bar's + is the screen's one honey button. No icons. */
+.site-panel__type {
+  height: 48px;
+  border-radius: 14px;
+  border: 1.5px solid var(--color-border-subtle);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.site-panel__events {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.site-panel__events li {
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  font-size: 14px;
+  border-bottom: 1px solid var(--color-divider);
+}
+
+.site-panel .site-panel__empty {
+  margin-top: 2px;
+  font-size: 14px;
+  color: var(--color-text-secondary);
+}
+
+.site-panel__history {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 44px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-text);
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.site-panel__alert {
+  /* The design's alert background; no token has this value. */
+  background: #FDE7DD;
+  color: var(--color-alert);
+  border-radius: 14px;
+  padding: 10px 14px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.site-panel .site-panel__alert-title {
+  font-weight: 600;
+}
+
 /* Projetos, Ajustes and Novo projeto in the design's look (decision T12 of slice F4-2a). New
    classes only: the element rules above, and the List, Site, Record, New site and sign-in
    screens, look exactly as before. */
