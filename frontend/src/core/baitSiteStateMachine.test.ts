@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { replay } from './baitSiteStateMachine'
+import { BAIT_SITE_EVENT_TYPES, replay, statusAfter, type BaitSiteEventType, type BaitSiteStatus } from './baitSiteStateMachine'
 
 // The cases file (contract/baitSiteStateMachine.contract.test.ts) is the main test.
 // These cover only what its format cannot express.
@@ -24,4 +24,24 @@ test('IDENTIFIED with no target is invalid', () => {
   ])
 
   expect(result).toEqual({ valid: false, firstInvalidIndex: 2 })
+})
+
+// "Status after" in ADR 0005, one row per type, written out from the ADR (not read from the code).
+const STATUS_AFTER_CASES: [BaitSiteEventType, BaitSiteStatus | null][] = [
+  ['INSTALLED', 'ARMED'],
+  ['ACTIVITY', 'ACTIVE'],
+  ['CAPTURED', 'CAPTURED'],
+  ['LOST', 'LOST'],
+  ['COLLECTED', 'EMPTY'],
+  ['REMOVED', 'EMPTY'],
+  ['INSPECTED', null],
+  ['IDENTIFIED', null],
+]
+
+test.each(STATUS_AFTER_CASES)('statusAfter(%s) is %s', (type, expected) => {
+  expect(statusAfter(type)).toBe(expected)
+})
+
+test('statusAfter: the cases above cover every event type', () => {
+  expect(STATUS_AFTER_CASES.map(([type]) => type)).toEqual([...BAIT_SITE_EVENT_TYPES])
 })

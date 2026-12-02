@@ -56,18 +56,17 @@ function ProjectRow({
   onOpen: () => void
 }) {
   const { rejection } = project
-  const pending = project.pending && rejection === null
 
-  // The pending mark and the rejection are siblings of the button, not inside it: the
-  // button's accessible name stays the project's name. The mark is drawn under the name.
+  // The rejection is a sibling of the button, not inside it: the button's accessible name stays
+  // the project's name. No "aguardando envio": that shows only in Ajustes (decision AA11 of
+  // slice F5-2a).
   return (
     <li className="project-row">
-      <button type="button" className={pending ? 'project-row__open project-row__open--noted' : 'project-row__open'} onClick={onOpen}>
+      <button type="button" className="project-row__open" onClick={onOpen}>
         <RowIcon className="project-row__icon" size={22} path={FOLDER_PATH} />
         <span className="project-row__name">{project.name}</span>
         <RowIcon className="project-row__icon" size={18} path={CHEVRON_PATH} />
       </button>
-      {pending && <span className="project-row__note">{ptBR.projects.pendingMark}</span>}
       {rejection !== null && (
         <div className="project-row__rejection">
           <RejectionActions key={rejection.seq} text={rejectionText(rejection.code)} seq={rejection.seq} local={local} />

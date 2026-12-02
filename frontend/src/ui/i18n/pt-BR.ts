@@ -53,7 +53,6 @@ export const ptBR = {
     empty: 'Nenhum projeto ainda. Toque em + para criar o primeiro.',
     nameLabel: 'Nome do projeto',
     create: 'Criar projeto',
-    pendingMark: 'aguardando envio',
     rejectedName: 'Não foi possível salvar este projeto: o nome não pode ficar em branco nem passar de 100 caracteres.',
     rejectedOther: 'Não foi possível salvar este projeto.',
     discard: 'Descartar',
@@ -101,7 +100,9 @@ export const ptBR = {
     // New site with the crosshair (slice F5-1).
     aimHint: 'Arraste o mapa até o lugar da isca',
     panelRejectionHint:
-      'Abra o histórico completo e toque em “Tentar de novo”. Se não resolver, descarte e registre outra vez. Até lá, esta isca fica sem novos registros.',
+      'Toque em “Tentar de novo”. Se não resolver, descarte e registre outra vez. Até lá, esta isca fica sem novos registros.',
+    // The X of the site panel while it shows the full history (slice F5-2a): back to the compact panel.
+    closeHistory: 'Fechar histórico',
   },
   sites: {
     loading: 'Carregando pontos…',
@@ -118,7 +119,6 @@ export const ptBR = {
     } satisfies Record<BaitSiteStatus, string>,
     invalidHistory: 'Histórico inválido',
     since: (dayMonth: string) => `desde ${dayMonth}`,
-    pendingMark: 'aguardando envio',
     eventTypes: {
       INSTALLED: 'Instalação',
       ACTIVITY: 'Atividade',
@@ -134,9 +134,8 @@ export const ptBR = {
     // "Não foi possível salvar: X", not "X não foi salva": every event type's name is feminine
     // today, but a masculine one later would make that sentence wrong with no compiler error.
     rejectedRecord: (event: string) => `Não foi possível salvar: ${event}.`,
-    rejectedVoid: (event: string) => `Não foi possível anular: ${event}.`,
+    rejectedVoid: (event: string) => `Não foi possível apagar: ${event}.`,
     rejectedUnknown: 'Não foi possível salvar um registro desta isca.',
-    rejectionHint: 'Toque em “Tentar de novo”. Se não resolver, descarte e registre outra vez.',
     nameLabel: 'Nome do ponto',
     changeDate: 'alterar data e hora',
     dateLabel: 'Data e hora',
@@ -149,7 +148,6 @@ export const ptBR = {
     recordHeading: 'Registrar',
     historyHeading: 'Histórico',
     emptyHistory: 'Nenhum registro',
-    siteBlocked: 'Resolva o registro que não foi salvo, acima, antes de registrar outro.',
     recordTitles: {
       INSTALLED: 'Registrar instalação',
       ACTIVITY: 'Registrar atividade',
@@ -162,10 +160,11 @@ export const ptBR = {
     speciesLabel: 'Espécie',
     speciesUnknown: 'Ainda não sei',
     speciesOption: (commonName: string, scientificName: string) => `${commonName} (${scientificName})`,
-    invalidSequence: 'Este registro não é possível nesta data. Confira a data ou anule antes o registro que impede.',
-    voidAction: 'Anular',
-    confirmVoid: 'Confirmar anulação',
-    voidBlocked: 'Anule antes os registros que dependem deste (por exemplo, a identificação desta captura).',
+    invalidSequence: 'Este registro não é possível nesta data. Confira a data ou apague antes o registro que impede.',
+    // The trash button's accessible name (decision AA10 of slice F5-2a): inside it is still a void.
+    voidAction: 'Apagar registro',
+    confirmVoid: 'Apagar registro',
+    voidBlocked: 'Apague antes os registros que dependem deste (por exemplo, a identificação desta captura).',
     identifyAction: 'Identificar espécie',
     chooseSpecies: 'Escolha a espécie',
     identifyFailed: 'Não foi possível identificar esta captura agora.',

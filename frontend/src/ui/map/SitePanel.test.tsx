@@ -1,0 +1,850 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useSyncExternalStore } from 'react'
+import { describe, expect, test, vi } from 'vitest'
+import type { RecordableType } from '../../core/baitSiteRules'
+import type { BaitSiteEventType } from '../../core/baitSiteStateMachine'
+import { createFakeLocalStore } from '../../core/fakeLocalStore'
+import { toHistoryInstant, type HistoryInstant } from '../../core/historyOrder'
+import { createLocalCommands, type CommandOutcome, type DateOutcome, type LocalCommands } from '../../core/localCommands'
+import { createProjectViewCache, type ProjectView } from '../../core/localMerge'
+import type { LocalBaitSite, LocalEvent, LocalSpecies, LocalStore, Observable, QueuePayload } from '../../core/localStore'
+import { createFakeLocalSession } from '../fakeLocalSession'
+import { ptBR } from '../i18n/pt-BR'
+import SitePanel from './SitePanel'
+
+// The site panel over the map (slices F4-7 and F5-2a), rendered alone over the real merged view
+// of a fake store: a small harness reads the view and gives the panel the site as the map screen
+// does, so a write that reaches the store shows on the panel. The cases of the deleted Site
+// screen's test (slice F3-3) moved here, to the panel's full history.
+
+const P = 'p-1'
+const REJECTION = { status: 409, code: 'INVALID_EVENT_SEQUENCE' } as const
+const JATAI: LocalSpecies = { id: 'sp-jatai', scientificName: 'Tetragonisca angustula', commonName: 'Jataí' }
+const MANDACAIA: LocalSpecies = { id: 'sp-mandacaia', scientificName: 'Melipona quadrifasciata', commonName: 'Mandaçaia' }
+const BORA: LocalSpecies = { id: 'sp-bora', scientificName: 'Tetragona clavipes', commonName: 'Borá' }
+// Out of order on purpose: the picker orders by common name.
+const SPECIES: LocalSpecies[] = [MANDACAIA, JATAI, BORA]
+
+/** A local date and time as a history instant: the expected texts hold in any time zone. */
+function local(month: number, day: number, hour = 10, minute = 0): HistoryInstant {
+  const instant = toHistoryInstant(new Date(2026, month - 1, day, hour, minute).toISOString())
+  if (instant === null) throw new Error('not an instant')
+  return instant
+}
+
+function site(id: string, name: string): LocalBaitSite {
+  return { id, projectId: P, name, latitude: -27.1, longitude: -49.1, locationAccuracyM: 5, createdAt: '2026-11-01T12:00:00Z' }
+}
+
+function event(id: string, type: BaitSiteEventType, occurredAt: HistoryInstant, speciesId: string | null = null): LocalEvent {
+  return { id, projectId: P, baitSiteId: 's-1', type, occurredAt, speciesId, identifiedEventId: null, recordedAt: '2026-11-20T12:00:00Z' }
+}
+
+function identified(id: string, captureId: string, speciesId: string, occurredAt: HistoryInstant): LocalEvent {
+  return { ...event(id, 'IDENTIFIED', occurredAt, speciesId), identifiedEventId: captureId }
+}
+
+function recordEvent(eventId: string, type: BaitSiteEventType, occurredAt: HistoryInstant): QueuePayload {
+  return { kind: 'recordEvent', projectId: P, baitSiteId: 's-1', eventId, type, occurredAt, speciesId: null, identifiedEventId: null }
+}
+
+/** Project "Apiário" with site s-1 "Isca 1" and these confirmed events. */
+async function confirmedSite(store: LocalStore, events: LocalEvent[], species: LocalSpecies[] = [JATAI]) {
+  await store.replaceProjects([{ id: P, name: 'Apiário', role: 'OWNER', createdAt: '2026-11-01T12:00:00Z' }])
+  await store.replaceProjectSnapshot(P, { baitSites: [site('s-1', 'Isca 1')], events, species })
+}
+
+// INSTALLED 03/11, ACTIVITY 09/11, CAPTURED 10/11 (Jataí): status CAPTURED.
+const CAPTURED_HISTORY = [
+  event('e-1', 'INSTALLED', local(11, 3)),
+  event('e-2', 'ACTIVITY', local(11, 9)),
+  event('e-3', 'CAPTURED', local(11, 10), JATAI.id),
+]
+
+// Two cycles, a capture in each: INSTALLED 03/11, CAPTURED 04/11 (no species), COLLECTED 05/11,
+// INSTALLED 06/11, CAPTURED 07/11 (Jataí). Status CAPTURED.
+const TWO_CYCLES = [
+  event('e-1', 'INSTALLED', local(11, 3)),
+  event('e-2', 'CAPTURED', local(11, 4)),
+  event('e-3', 'COLLECTED', local(11, 5)),
+  event('e-4', 'INSTALLED', local(11, 6)),
+  event('e-5', 'CAPTURED', local(11, 7), JATAI.id),
+]
+
+async function rejected(store: LocalStore, payload: QueuePayload): Promise<number> {
+  const item = await store.enqueue(payload)
+  await store.markRejected(item.seq, REJECTION)
+  return item.seq
+}
+
+/** A rejected project with site s-1 (installed 03/11) and a capture 04/11, both queued behind it. */
+async function rejectedProject(store: LocalStore) {
+  await rejected(store, { kind: 'createProject', projectId: P, name: 'Recusado' })
+  await store.enqueue({
+    kind: 'createBaitSite',
+    projectId: P,
+    baitSiteId: 's-1',
+    name: 'Isca 1',
+    latitude: -27.2,
+    longitude: -49.2,
+    locationAccuracyM: 8,
+    installation: { id: 'e-1', occurredAt: local(11, 3) },
+  })
+  await store.enqueue(recordEvent('e-2', 'CAPTURED', local(11, 4)))
+}
+
+/** The real commands over the fake store: ids id-1, id-2…, the clock at 12/11 12:00 local. */
+function realCommands(store: LocalStore) {
+  let next = 0
+  return createLocalCommands(
+    {
+      submit: async (payload) => {
+        await store.enqueue(payload)
+        return 'queued'
+      },
+    },
+    { newId: () => `id-${++next}` },
+    () => new Date(2026, 10, 12, 12, 0),
+  )
+}
+
+type PanelCommands = Pick<LocalCommands, 'voidEvent' | 'recordEvent'>
+
+/** The map screen's part: the site of the current view, the panel keyed by it. */
+function Harness({
+  view,
+  local: session,
+  commands,
+  onClose,
+  onRecord,
+}: {
+  view: Observable<ProjectView>
+  local: ReturnType<typeof createFakeLocalSession>
+  commands: PanelCommands
+  onClose: () => void
+  onRecord: (type: RecordableType) => void
+}) {
+  const snapshot = useSyncExternalStore(view.subscribe, view.getSnapshot)
+  if (snapshot.status !== 'ready') return null
+  const { project, baitSites, species } = snapshot.value
+  const found = baitSites.find((candidate) => candidate.id === 's-1')
+  if (project === null || found === undefined) return null
+  return (
+    <SitePanel
+      key={found.id}
+      projectId={P}
+      site={found}
+      project={project}
+      species={species}
+      local={session}
+      commands={commands}
+      historyTop={null}
+      onClose={onClose}
+      onRecord={onRecord}
+    />
+  )
+}
+
+interface SetupOptions {
+  /** The commands to use; by default voidEvent and recordEvent spies that resolve 'queued'. */
+  commands?: (store: LocalStore) => PanelCommands
+}
+
+async function setup(prepare: (store: LocalStore) => Promise<void>, options: SetupOptions = {}) {
+  const store = createFakeLocalStore()
+  await prepare(store)
+  const session = createFakeLocalSession()
+  const voidEvent = vi.fn<LocalCommands['voidEvent']>(async () => 'queued')
+  const recordEventSpy = vi.fn<LocalCommands['recordEvent']>(async () => 'queued')
+  const onClose = vi.fn<() => void>()
+  const onRecord = vi.fn<(type: RecordableType) => void>()
+  render(
+    <Harness
+      view={createProjectViewCache(store)(P)}
+      local={session}
+      commands={options.commands?.(store) ?? { voidEvent, recordEvent: recordEventSpy }}
+      onClose={onClose}
+      onRecord={onRecord}
+    />,
+  )
+  await screen.findByRole('region', { name: 'Isca 1' })
+  return { store, local: session, voidEvent, recordEvent: recordEventSpy, onClose, onRecord }
+}
+
+const panel = () => screen.getByRole('region', { name: 'Isca 1' })
+const title = () => within(panel()).getByRole('heading', { level: 2, name: 'Isca 1' })
+const historyButton = () => within(panel()).getByRole('button', { name: ptBR.map.panelHistory })
+
+/** "Ver histórico completo": the panel turns into the history. */
+function openHistory() {
+  fireEvent.click(historyButton())
+  within(panel()).getByRole('heading', { name: ptBR.sites.historyHeading })
+}
+
+/** setup, then the history open. */
+async function inHistory(prepare: (store: LocalStore) => Promise<void>, options: SetupOptions = {}) {
+  const rendered = await setup(prepare, options)
+  openHistory()
+  return rendered
+}
+
+function historyRows(): HTMLElement[] {
+  return [...panel().querySelectorAll<HTMLElement>('.history__row')]
+}
+
+/** A timeline row on one line, as eventSummary says it: "type · detail". */
+function rowText(row: HTMLElement): string {
+  const titleText = row.querySelector('.history__title')?.textContent ?? ''
+  const detail = row.querySelector('.history__detail')?.textContent ?? ''
+  return `${titleText} · ${detail}`
+}
+
+/** The history rows' texts, top to bottom. */
+function historyTexts(): string[] {
+  return historyRows().map(rowText)
+}
+
+async function historyRow(text: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const row = historyRows().find((candidate) => rowText(candidate) === text)
+    if (row === undefined) throw new Error(`no row for ${text}`)
+    return row
+  })
+}
+
+const TYPE_LABELS = new Set<string>(Object.values(ptBR.sites.eventTypes))
+
+/** The labels of the type buttons in the panel, in order. */
+function typeButtons(): string[] {
+  return within(panel())
+    .queryAllByRole('button')
+    .map((button) => button.textContent ?? '')
+    .filter((label) => TYPE_LABELS.has(label))
+}
+
+const deleteButton = (row: HTMLElement) => within(row).queryByRole('button', { name: ptBR.sites.voidAction })
+const identifyButton = (row: HTMLElement) => within(row).queryByRole('button', { name: ptBR.sites.identifyAction })
+
+/** The texts of the rows that offer "Identificar espécie", top to bottom. */
+function rowsWithIdentify(): string[] {
+  return historyRows()
+    .filter((row) => identifyButton(row) !== null)
+    .map(rowText)
+}
+
+describe('compact', () => {
+  test('the last 2 records, newest first, read only', async () => {
+    await setup((store) => confirmedSite(store, CAPTURED_HISTORY))
+
+    const recent = within(panel()).getAllByRole('listitem').map((item) => item.textContent)
+    expect(recent).toEqual(['Captura · 10/11, 10:00 · Jataí', 'Atividade · 09/11, 10:00'])
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.voidAction })).toBeNull()
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.identifyAction })).toBeNull()
+  })
+
+  test('a CAPTURED site: the recordable types, never "Identificação"; a tap calls onRecord with its type', async () => {
+    const { onRecord } = await setup((store) => confirmedSite(store, CAPTURED_HISTORY))
+
+    expect(typeButtons()).toEqual(['Perda', 'Coleta', 'Inspeção'])
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.eventTypes.IDENTIFIED })).toBeNull()
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Perda' }))
+    expect(onRecord).toHaveBeenCalledExactlyOnceWith('LOST')
+  })
+
+  test('a site rejection: its text, the new hint, Tentar de novo and Descartar (with its confirmation); no type button', async () => {
+    let seq = 0
+    const { local: session } = await setup(async (store) => {
+      await confirmedSite(store, CAPTURED_HISTORY)
+      seq = await rejected(store, recordEvent('e-4', 'INSPECTED', local(11, 12, 15, 30)))
+    })
+
+    const box = within(panel()).getByText('Não foi possível salvar: Inspeção de 12/11, 15:30.').parentElement
+    if (box === null) throw new Error('no alert box')
+    expect(within(box).getByText(ptBR.map.panelRejectionHint)).toBeTruthy()
+    expect(ptBR.map.panelRejectionHint).not.toContain('histórico')
+    expect(typeButtons()).toEqual([])
+
+    fireEvent.click(within(box).getByRole('button', { name: ptBR.retry }))
+    expect(session.retry).toHaveBeenCalledExactlyOnceWith(seq)
+
+    fireEvent.click(within(box).getByRole('button', { name: ptBR.projects.discard }))
+    expect(session.discard).not.toHaveBeenCalled()
+    fireEvent.click(within(box).getByRole('button', { name: ptBR.projects.confirmDiscard }))
+    expect(session.discard).toHaveBeenCalledExactlyOnceWith(seq)
+  })
+
+  // jsdom applies no stylesheet: styles.css styles these buttons by position (nth-of-type) and
+  // hides the first while there is a third, so a change in their order or number fails here.
+  test('a site rejection: the button order styles.css relies on', async () => {
+    await setup(async (store) => {
+      await confirmedSite(store, CAPTURED_HISTORY)
+      await rejected(store, recordEvent('e-4', 'INSPECTED', local(11, 12, 15, 30)))
+    })
+
+    const box = within(panel()).getByText('Não foi possível salvar: Inspeção de 12/11, 15:30.').parentElement
+    if (box === null) throw new Error('no alert box')
+    const buttons = () => within(box).getAllByRole('button').map((button) => button.textContent)
+
+    expect(buttons()).toEqual([ptBR.retry, ptBR.projects.discard])
+    fireEvent.click(within(box).getByRole('button', { name: ptBR.projects.discard }))
+    expect(buttons()).toEqual([ptBR.retry, ptBR.projects.confirmDiscard, ptBR.projects.cancel])
+  })
+
+  test('a project rejection: the project sentence, no type buttons', async () => {
+    await setup(rejectedProject)
+
+    expect(within(panel()).getByText(ptBR.sites.projectRejected)).toBeTruthy()
+    expect(within(panel()).queryByRole('button', { name: ptBR.retry })).toBeNull()
+    expect(typeButtons()).toEqual([])
+  })
+
+  test('an invalid history: no type buttons and no sentence', async () => {
+    await setup((store) => confirmedSite(store, [event('e-1', 'INSTALLED', local(11, 3)), event('e-2', 'LOST', local(11, 4))]))
+
+    expect(within(panel()).getByText('Histórico inválido · desde 04/11')).toBeTruthy()
+    expect(within(panel()).queryByRole('heading', { name: ptBR.sites.recordHeading })).toBeNull()
+    expect(typeButtons()).toEqual([])
+  })
+
+  test('the X and Escape call onClose', async () => {
+    const { onClose } = await setup((store) => confirmedSite(store, CAPTURED_HISTORY))
+
+    fireEvent.click(within(panel()).getByRole('button', { name: ptBR.map.panelClose }))
+    fireEvent.keyDown(historyButton(), { key: 'Escape' })
+
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
+  test('"Ver histórico completo" opens the history and focuses the title', async () => {
+    await setup((store) => confirmedSite(store, CAPTURED_HISTORY))
+
+    openHistory()
+
+    expect(panel().classList.contains('site-panel--history')).toBe(true)
+    expect(document.activeElement).toBe(title())
+    expect(within(panel()).queryByRole('button', { name: ptBR.map.panelHistory })).toBeNull()
+  })
+})
+
+describe('the history: its box', () => {
+  // jsdom applies no stylesheet (and Vitest empties CSS imports): that .history is the only
+  // element of the panel that scrolls is styles.css's, checked on the device. Here, that the
+  // fixed parts are outside it.
+  test('the title, the status line and the rejection stay outside the list (ul.history, the scroller)', async () => {
+    await inHistory(async (store) => {
+      await confirmedSite(store, CAPTURED_HISTORY)
+      await rejected(store, recordEvent('e-4', 'INSPECTED', local(11, 12, 15, 30)))
+    })
+    const list = within(panel()).getByRole('list')
+
+    expect(list.classList.contains('history')).toBe(true)
+    for (const fixed of [
+      title(),
+      within(panel()).getByText('Capturada · desde 10/11'),
+      within(panel()).getByText('Não foi possível salvar: Inspeção de 12/11, 15:30.'),
+      within(panel()).getByRole('heading', { name: ptBR.sites.historyHeading }),
+    ]) {
+      expect(list.contains(fixed)).toBe(false)
+    }
+    expect(panel().querySelectorAll('ul')).toHaveLength(1)
+  })
+
+  test('the X is "Fechar histórico" and goes back to compact, focus on "Ver histórico completo"; onClose not called', async () => {
+    const { onClose } = await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+
+    fireEvent.click(within(panel()).getByRole('button', { name: ptBR.map.closeHistory }))
+
+    expect(onClose).not.toHaveBeenCalled()
+    expect(panel().classList.contains('site-panel--history')).toBe(false)
+    expect(document.activeElement).toBe(historyButton())
+    expect(within(panel()).getByRole('button', { name: ptBR.map.panelClose })).toBeTruthy()
+  })
+
+  test('Escape in the history goes back to compact; onClose not called', async () => {
+    const { onClose } = await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+
+    fireEvent.keyDown(title(), { key: 'Escape' })
+
+    expect(onClose).not.toHaveBeenCalled()
+    expect(within(panel()).getByRole('button', { name: ptBR.map.panelHistory })).toBeTruthy()
+  })
+})
+
+describe('the history: its rows', () => {
+  test('newest first, with the species and the status line', async () => {
+    await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+
+    expect(within(panel()).getByText('Capturada · desde 10/11')).toBeTruthy()
+    expect(historyTexts()).toEqual(['Captura · 10/11, 10:00 · Jataí', 'Atividade · 09/11, 10:00', 'Instalação · 03/11, 10:00'])
+  })
+
+  test('a species that is not in the catalogue: no name', async () => {
+    await inHistory((store) =>
+      confirmedSite(store, [event('e-1', 'INSTALLED', local(11, 3)), event('e-2', 'CAPTURED', local(11, 4), 'sp-unknown')], []),
+    )
+
+    expect(historyTexts()[0]).toBe('Captura · 04/11, 10:00')
+  })
+
+  test('every event voided: "Nenhum registro", no list', async () => {
+    await inHistory(async (store) => {
+      await confirmedSite(store, [event('e-1', 'INSTALLED', local(11, 3))])
+      await store.enqueue({ kind: 'voidEvent', projectId: P, baitSiteId: 's-1', eventId: 'e-1' })
+    })
+
+    expect(within(panel()).getByText(ptBR.sites.emptyHistory)).toBeTruthy()
+    expect(within(panel()).queryByRole('list')).toBeNull()
+  })
+
+  test('the dots: the status each record leaves the site in, neutral when none; the last row has no line', async () => {
+    await inHistory((store) =>
+      confirmedSite(store, [
+        event('e-01', 'INSTALLED', local(11, 1)),
+        event('e-02', 'ACTIVITY', local(11, 2)),
+        event('e-03', 'INSPECTED', local(11, 3)),
+        event('e-04', 'CAPTURED', local(11, 4)),
+        identified('e-05', 'e-04', JATAI.id, local(11, 5)),
+        event('e-06', 'LOST', local(11, 6)),
+        event('e-07', 'CAPTURED', local(11, 7)),
+        event('e-08', 'COLLECTED', local(11, 8)),
+        event('e-09', 'INSTALLED', local(11, 9)),
+        event('e-10', 'REMOVED', local(11, 10)),
+      ]),
+    )
+    const dot = (row: HTMLElement) => {
+      const column = row.querySelector('.history__dot')
+      if (column?.querySelector('.history__dot-neutral') !== null) return 'neutral'
+      return column.querySelector('.status-mark')?.className.replace('status-mark status-mark--', '') ?? 'none'
+    }
+
+    const rows = historyRows()
+    expect(rows.map((row) => [row.querySelector('.history__title')?.textContent, dot(row)])).toEqual([
+      ['Retirada', 'empty'],
+      ['Instalação', 'armed'],
+      ['Coleta', 'empty'],
+      ['Captura', 'captured'],
+      ['Perda', 'lost'],
+      ['Identificação', 'neutral'],
+      ['Captura', 'captured'],
+      ['Inspeção', 'neutral'],
+      ['Atividade', 'active'],
+      ['Instalação', 'armed'],
+    ])
+    expect(rows.map((row) => row.querySelector('.history__line') !== null)).toEqual([...Array<boolean>(9).fill(true), false])
+    for (const row of rows) expect(row.querySelector('.history__dot')?.getAttribute('aria-hidden')).toBe('true')
+  })
+
+  test('a site rejection: no delete, no identify, still the rows', async () => {
+    await inHistory(async (store) => {
+      await confirmedSite(store, CAPTURED_HISTORY)
+      await rejected(store, recordEvent('e-4', 'INSPECTED', local(11, 12, 15, 30)))
+    })
+
+    // The rejected inspection is still in the view, at the top.
+    expect(historyTexts()).toEqual([
+      'Inspeção · 12/11, 15:30',
+      'Captura · 10/11, 10:00 · Jataí',
+      'Atividade · 09/11, 10:00',
+      'Instalação · 03/11, 10:00',
+    ])
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.voidAction })).toBeNull()
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.identifyAction })).toBeNull()
+  })
+
+  test('a project rejection: its sentence, no delete, no identify', async () => {
+    await inHistory(rejectedProject)
+
+    expect(within(panel()).getByText(ptBR.sites.projectRejected)).toBeTruthy()
+    expect(historyTexts()[0]).toBe('Captura · 04/11, 10:00')
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.voidAction })).toBeNull()
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.identifyAction })).toBeNull()
+  })
+
+  test('an invalid history: the delete button on every row (it is how it gets fixed), no identify', async () => {
+    await inHistory((store) =>
+      confirmedSite(store, [event('e-1', 'INSTALLED', local(11, 3)), event('e-2', 'LOST', local(11, 4)), event('e-3', 'CAPTURED', local(11, 5))]),
+    )
+
+    expect(within(panel()).getAllByRole('button', { name: ptBR.sites.voidAction })).toHaveLength(3)
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.identifyAction })).toBeNull()
+  })
+})
+
+describe('Apagar registro (AA10)', () => {
+  const top = () => historyRow('Captura · 10/11, 10:00 · Jataí')
+
+  test('the icon button is named "Apagar registro"; the confirmation shows "Apagar registro" and "Cancelar", the icon gone', async () => {
+    await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+    const row = await top()
+
+    const icon = deleteButton(row)
+    expect(icon?.textContent).toBe('')
+    expect(icon?.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    if (icon === null) throw new Error('no delete button')
+    fireEvent.click(icon)
+
+    expect(row.querySelector('.history__delete')).toBeNull()
+    const confirmation = row.querySelector<HTMLElement>('.history__confirm')
+    if (confirmation === null) throw new Error('no confirmation')
+    expect(within(confirmation).getAllByRole('button').map((button) => button.textContent)).toEqual([
+      ptBR.sites.confirmVoid,
+      ptBR.projects.cancel,
+    ])
+    expect(ptBR.sites.confirmVoid).toBe('Apagar registro')
+  })
+
+  test('needs the confirmation, then calls voidEvent with the site of the view and the event id', async () => {
+    const { voidEvent } = await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+    const row = await top()
+
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.voidAction }))
+    expect(voidEvent).not.toHaveBeenCalled()
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.confirmVoid }))
+
+    expect(voidEvent).toHaveBeenCalledOnce()
+    const [projectId, voidedSite, eventId] = voidEvent.mock.calls[0] ?? []
+    expect([projectId, voidedSite?.id, eventId]).toEqual([P, 's-1', 'e-3'])
+  })
+
+  test('Cancelar goes back to the icon without deleting', async () => {
+    const { voidEvent } = await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+    const row = await top()
+
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.voidAction }))
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.projects.cancel }))
+
+    expect(deleteButton(row)).toBeTruthy()
+    expect(within(row).queryByRole('button', { name: ptBR.projects.cancel })).toBeNull()
+    expect(voidEvent).not.toHaveBeenCalled()
+  })
+
+  test.each<[string, () => Promise<CommandOutcome>, string]>([
+    ["'invalidSequence'", async () => 'invalidSequence', ptBR.sites.voidBlocked],
+    ["'notReady'", async () => 'notReady', ptBR.projects.changeFailed],
+    [
+      'a rejected promise',
+      async () => {
+        throw new Error('enqueue failed')
+      },
+      ptBR.projects.changeFailed,
+    ],
+  ])('%s: its text on that row only, and the icon again', async (_name, outcome, text) => {
+    const { voidEvent } = await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+    voidEvent.mockImplementation(outcome)
+    const row = await top()
+
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.voidAction }))
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.confirmVoid }))
+
+    expect((await within(row).findByRole('alert')).textContent).toBe(text)
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    expect(deleteButton(row)).toBeTruthy()
+  })
+
+  test('the confirmation is disabled while the delete is running', async () => {
+    const { voidEvent } = await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+    let finish: (outcome: CommandOutcome) => void = () => {}
+    voidEvent.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    const row = await top()
+
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.voidAction }))
+    const confirm = within(row).getByRole<HTMLButtonElement>('button', { name: ptBR.sites.confirmVoid })
+    fireEvent.click(confirm)
+    expect(confirm.disabled).toBe(true)
+    expect(within(row).getByRole<HTMLButtonElement>('button', { name: ptBR.projects.cancel }).disabled).toBe(true)
+    fireEvent.click(confirm)
+    expect(voidEvent).toHaveBeenCalledOnce()
+
+    await act(async () => finish('invalidSequence'))
+    expect(deleteButton(row)).toBeTruthy()
+  })
+
+  test('with the real commands over the fake store: a confirmed delete removes the row and the status follows', async () => {
+    await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY), { commands: realCommands })
+    const row = await top()
+
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.voidAction }))
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.confirmVoid }))
+
+    await waitFor(() => expect(historyTexts()).toEqual(['Atividade · 09/11, 10:00', 'Instalação · 03/11, 10:00']))
+    // Still the history, now of a site with another status: no "aguardando envio" (AA11).
+    expect(within(panel()).getByText('Com atividade · desde 09/11')).toBeTruthy()
+    expect(panel().classList.contains('site-panel--history')).toBe(true)
+  })
+})
+
+describe('Identificar espécie: where it is offered', () => {
+  test('every capture row of two cycles, and no other row', async () => {
+    await inHistory((store) => confirmedSite(store, TWO_CYCLES))
+
+    expect(rowsWithIdentify()).toEqual(['Captura · 07/11, 10:00 · Jataí', 'Captura · 04/11, 10:00'])
+  })
+
+  test.each<[string, LocalEvent[], string]>([
+    ['EMPTY after the capture was collected', TWO_CYCLES.slice(0, 3), 'Vazia · desde 05/11'],
+    ['ARMED again in a new cycle', TWO_CYCLES.slice(0, 4), 'Armada · desde 06/11'],
+  ])('a capture of an earlier cycle, the site %s', async (_name, events, status) => {
+    await inHistory((store) => confirmedSite(store, events))
+
+    expect(within(panel()).getByText(status)).toBeTruthy()
+    expect(rowsWithIdentify()).toEqual(['Captura · 04/11, 10:00'])
+  })
+
+  test('a pending capture', async () => {
+    await inHistory(async (store) => {
+      await confirmedSite(store, [event('e-1', 'INSTALLED', local(11, 3))])
+      await store.enqueue(recordEvent('e-2', 'CAPTURED', local(11, 4)))
+    })
+
+    expect(rowsWithIdentify()).toEqual(['Captura · 04/11, 10:00'])
+  })
+
+  test('an identified capture: not offered (N1-b), on neither row; the delete button still on both', async () => {
+    await inHistory((store) =>
+      confirmedSite(store, [...CAPTURED_HISTORY, identified('e-4', 'e-3', MANDACAIA.id, local(11, 11))], SPECIES),
+    )
+    const identification = await historyRow('Identificação · 11/11, 10:00 · Mandaçaia · captura de 10/11')
+    const capture = await historyRow('Captura · 10/11, 10:00 · Mandaçaia')
+
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.identifyAction })).toBeNull()
+    expect(deleteButton(identification)).toBeTruthy()
+    expect(deleteButton(capture)).toBeTruthy()
+  })
+
+  test('a capture with its own species and no identification: offered (identifying corrects it)', async () => {
+    await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+
+    expect(rowsWithIdentify()).toEqual(['Captura · 10/11, 10:00 · Jataí'])
+  })
+})
+
+describe('Identificar espécie: the chip and the picker', () => {
+  const older = () => historyRow('Captura · 04/11, 10:00')
+
+  async function opened(prepare: (store: LocalStore) => Promise<void> = (store) => confirmedSite(store, TWO_CYCLES, SPECIES)) {
+    const t = await inHistory(prepare)
+    const row = await older()
+    const chip = identifyButton(row)
+    if (chip === null) throw new Error('no chip')
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(chip)
+    return {
+      ...t,
+      row,
+      chip,
+      select: () => within(row).getByLabelText<HTMLSelectElement>(ptBR.sites.speciesLabel),
+      save: () => within(row).getByRole<HTMLButtonElement>('button', { name: ptBR.sites.save }),
+      cancel: () => within(row).getByRole<HTMLButtonElement>('button', { name: ptBR.projects.cancel }),
+    }
+  }
+
+  test('opens with the chip still there, expanded, "Escolha a espécie" and Salvar disabled; the species by common name', async () => {
+    const t = await opened()
+
+    expect(identifyButton(t.row)).toBe(t.chip)
+    expect(t.chip.getAttribute('aria-expanded')).toBe('true')
+    expect(t.select().value).toBe('')
+    expect(t.save().disabled).toBe(true)
+    expect([...t.select().options].map((option) => [option.value, option.textContent])).toEqual([
+      ['', ptBR.sites.chooseSpecies],
+      ['sp-bora', 'Borá (Tetragona clavipes)'],
+      ['sp-jatai', 'Jataí (Tetragonisca angustula)'],
+      ['sp-mandacaia', 'Mandaçaia (Melipona quadrifasciata)'],
+    ])
+    expect(screen.queryByText(ptBR.sites.speciesUnknown)).toBeNull()
+  })
+
+  test('tapping the chip again closes the picker without recording', async () => {
+    const t = await opened()
+    fireEvent.change(t.select(), { target: { value: 'sp-jatai' } })
+
+    fireEvent.click(t.chip)
+
+    expect(within(t.row).queryByLabelText(ptBR.sites.speciesLabel)).toBeNull()
+    expect(t.chip.getAttribute('aria-expanded')).toBe('false')
+    expect(t.recordEvent).not.toHaveBeenCalled()
+  })
+
+  test('no species synced: only "Escolha a espécie", Salvar stays disabled', async () => {
+    const t = await opened((store) => confirmedSite(store, TWO_CYCLES, []))
+
+    expect([...t.select().options].map((option) => option.textContent)).toEqual([ptBR.sites.chooseSpecies])
+    expect(t.save().disabled).toBe(true)
+  })
+
+  test('choose + Salvar: an IDENTIFIED of the tapped capture (not the latest), dated now; queued closes it', async () => {
+    const t = await opened()
+
+    fireEvent.change(t.select(), { target: { value: 'sp-bora' } })
+    expect(t.save().disabled).toBe(false)
+    fireEvent.click(t.save())
+
+    expect(t.recordEvent).toHaveBeenCalledOnce()
+    const [projectId, identifiedSite, newEvent] = t.recordEvent.mock.calls[0] ?? []
+    expect([projectId, identifiedSite?.id]).toEqual([P, 's-1'])
+    expect(newEvent).toEqual({ type: 'IDENTIFIED', speciesId: 'sp-bora', identifiedEventId: 'e-2', occurredAt: null })
+    await waitFor(() => expect(within(t.row).queryByLabelText(ptBR.sites.speciesLabel)).toBeNull())
+    expect(t.chip.getAttribute('aria-expanded')).toBe('false')
+    expect(t.voidEvent).not.toHaveBeenCalled()
+  })
+
+  test.each<[string, () => Promise<CommandOutcome | DateOutcome>, string]>([
+    ["'invalidSequence'", async () => 'invalidSequence', ptBR.sites.identifyFailed],
+    ["'dateOutOfRange'", async () => 'dateOutOfRange', ptBR.sites.dateOutOfRange],
+    ["'notReady'", async () => 'notReady', ptBR.sites.saveFailed],
+    [
+      'a rejected promise',
+      async () => {
+        throw new Error('enqueue failed')
+      },
+      ptBR.sites.saveFailed,
+    ],
+  ])('%s: its text on that row only; still open, chosen, Salvar enabled', async (_name, outcome, text) => {
+    const t = await opened()
+    t.recordEvent.mockImplementation(outcome)
+
+    fireEvent.change(t.select(), { target: { value: 'sp-jatai' } })
+    fireEvent.click(t.save())
+
+    expect((await within(t.row).findByRole('alert')).textContent).toBe(text)
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    expect(t.select().value).toBe('sp-jatai')
+    expect(t.save().disabled).toBe(false)
+  })
+
+  test('Salvar, Cancelar and the chip disabled while saving: a double tap records one identification', async () => {
+    const t = await opened()
+    let finish: (outcome: CommandOutcome) => void = () => {}
+    t.recordEvent.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+
+    fireEvent.change(t.select(), { target: { value: 'sp-jatai' } })
+    fireEvent.click(t.save())
+    expect(t.save().disabled).toBe(true)
+    expect(t.cancel().disabled).toBe(true)
+    expect(t.chip).toHaveProperty('disabled', true)
+    fireEvent.click(t.save())
+    expect(t.recordEvent).toHaveBeenCalledOnce()
+
+    await act(async () => finish('notReady'))
+    expect(t.save().disabled).toBe(false)
+    expect(t.cancel().disabled).toBe(false)
+  })
+
+  test('Cancelar closes it without recording; it opens again with nothing chosen', async () => {
+    const t = await opened()
+
+    fireEvent.change(t.select(), { target: { value: 'sp-jatai' } })
+    fireEvent.click(t.cancel())
+
+    expect(within(t.row).queryByLabelText(ptBR.sites.speciesLabel)).toBeNull()
+    expect(t.recordEvent).not.toHaveBeenCalled()
+    fireEvent.click(t.chip)
+    expect(t.select().value).toBe('')
+  })
+})
+
+describe('Identificar espécie with the real commands over the fake store', () => {
+  // The identification is dated by the commands' clock: 12/11 12:00 local.
+  test.each<[string, LocalEvent[], string, string, string]>([
+    [
+      'a capture without species',
+      [event('e-1', 'INSTALLED', local(11, 3)), event('e-2', 'CAPTURED', local(11, 10))],
+      'Captura · 10/11, 10:00',
+      'sp-jatai',
+      'Jataí',
+    ],
+    ['a capture with its own species', CAPTURED_HISTORY, 'Captura · 10/11, 10:00 · Jataí', 'sp-mandacaia', 'Mandaçaia'],
+  ])('%s: identified, the species shows and the chip goes; the identification deleted, both come back', async (_name, events, before, chosen, name) => {
+    await inHistory((store) => confirmedSite(store, events, SPECIES), { commands: realCommands })
+    const capture = await historyRow(before)
+
+    fireEvent.click(within(capture).getByRole('button', { name: ptBR.sites.identifyAction }))
+    fireEvent.change(within(capture).getByLabelText(ptBR.sites.speciesLabel), { target: { value: chosen } })
+    fireEvent.click(within(capture).getByRole('button', { name: ptBR.sites.save }))
+
+    const identification = `Identificação · 12/11, 12:00 · ${name} · captura de 10/11`
+    await waitFor(() => expect(historyTexts().slice(0, 2)).toEqual([identification, `Captura · 10/11, 10:00 · ${name}`]))
+    expect(rowsWithIdentify()).toEqual([])
+
+    const row = await historyRow(identification)
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.voidAction }))
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.confirmVoid }))
+
+    await waitFor(() => expect(historyTexts()[0]).toBe(before))
+    expect(historyTexts()).not.toContain(identification)
+    expect(rowsWithIdentify()).toEqual([before])
+  })
+
+  test('a LOST does not bring the chip back to the identified capture; the new capture has its own', async () => {
+    const { store } = await inHistory(
+      (store) => confirmedSite(store, [event('e-1', 'INSTALLED', local(11, 3)), event('e-2', 'CAPTURED', local(11, 4))], SPECIES),
+      { commands: realCommands },
+    )
+    const capture = await historyRow('Captura · 04/11, 10:00')
+    fireEvent.click(within(capture).getByRole('button', { name: ptBR.sites.identifyAction }))
+    fireEvent.change(within(capture).getByLabelText(ptBR.sites.speciesLabel), { target: { value: JATAI.id } })
+    fireEvent.click(within(capture).getByRole('button', { name: ptBR.sites.save }))
+    await historyRow('Captura · 04/11, 10:00 · Jataí')
+    expect(rowsWithIdentify()).toEqual([])
+
+    // After the identification (dated 12/11 12:00 by the commands' clock), so the LOST and the new capture are later.
+    await act(async () => {
+      await store.enqueue(recordEvent('e-8', 'LOST', local(11, 13)))
+    })
+    await historyRow('Perda · 13/11, 10:00')
+    expect(rowsWithIdentify()).toEqual([])
+
+    await act(async () => {
+      await store.enqueue(recordEvent('e-9', 'CAPTURED', local(11, 14)))
+    })
+    await historyRow('Captura · 14/11, 10:00')
+    expect(rowsWithIdentify()).toEqual(['Captura · 14/11, 10:00'])
+  })
+
+  test('deleting a capture that has an identification: refused with voidBlocked', async () => {
+    const { store } = await inHistory(
+      (store) => confirmedSite(store, [...CAPTURED_HISTORY, identified('e-4', 'e-3', MANDACAIA.id, local(11, 11))], SPECIES),
+      { commands: realCommands },
+    )
+    const capture = await historyRow('Captura · 10/11, 10:00 · Mandaçaia')
+
+    fireEvent.click(within(capture).getByRole('button', { name: ptBR.sites.voidAction }))
+    fireEvent.click(within(capture).getByRole('button', { name: ptBR.sites.confirmVoid }))
+
+    expect((await within(capture).findByRole('alert')).textContent).toBe(ptBR.sites.voidBlocked)
+    expect(await store.queuedItems()).toEqual([])
+  })
+})
+
+describe('the site at the moment of the tap (N5)', () => {
+  test('Identificar espécie: recordEvent gets the site as it is at Salvar, not when the picker opened', async () => {
+    const { store, recordEvent: spy } = await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY, SPECIES))
+    const capture = await historyRow('Captura · 10/11, 10:00 · Jataí')
+    fireEvent.click(within(capture).getByRole('button', { name: ptBR.sites.identifyAction }))
+
+    await act(async () => {
+      await store.enqueue(recordEvent('e-9', 'INSPECTED', local(11, 11)))
+    })
+    await historyRow('Inspeção · 11/11, 10:00')
+
+    fireEvent.change(within(capture).getByLabelText(ptBR.sites.speciesLabel), { target: { value: 'sp-bora' } })
+    fireEvent.click(within(capture).getByRole('button', { name: ptBR.sites.save }))
+
+    expect(spy).toHaveBeenCalledOnce()
+    expect(spy.mock.calls[0]?.[1].events.map((candidate) => candidate.id)).toEqual(['e-1', 'e-2', 'e-3', 'e-9'])
+  })
+
+  test('Apagar registro: voidEvent gets the site as it is at the confirmation', async () => {
+    const { store, voidEvent } = await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+    const capture = await historyRow('Captura · 10/11, 10:00 · Jataí')
+    fireEvent.click(within(capture).getByRole('button', { name: ptBR.sites.voidAction }))
+
+    await act(async () => {
+      await store.enqueue(recordEvent('e-9', 'INSPECTED', local(11, 11)))
+    })
+    await historyRow('Inspeção · 11/11, 10:00')
+    fireEvent.click(within(capture).getByRole('button', { name: ptBR.sites.confirmVoid }))
+
+    expect(voidEvent.mock.calls[0]?.[1].events.map((candidate) => candidate.id)).toEqual(['e-1', 'e-2', 'e-3', 'e-9'])
+  })
+})

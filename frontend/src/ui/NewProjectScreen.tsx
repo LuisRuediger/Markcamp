@@ -5,7 +5,7 @@ import { ptBR } from './i18n/pt-BR'
 
 // A new project (decision T7 of slice F4-2a), opened by the + on Projetos. Its only write is
 // commands.createProject. The command returns no id, so the new project is not opened: it
-// shows on Projetos as "aguardando envio".
+// shows on Projetos, where the user opens it.
 
 interface NewProjectScreenProps {
   commands: Pick<LocalCommands, 'createProject'>

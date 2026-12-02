@@ -56,6 +56,15 @@ const STATUS_AFTER = {
 } as const satisfies Record<BaitSiteEventType, BaitSiteStatus | null>
 
 /**
+ * The status a site is left in by an event of this type ("Status after" in ADR 0005); null when
+ * the type changes no status (INSPECTED, IDENTIFIED). Says nothing about whether the event is
+ * allowed: that is replay()'s.
+ */
+export function statusAfter(type: BaitSiteEventType): BaitSiteStatus | null {
+  return STATUS_AFTER[type]
+}
+
+/**
  * The transition table of ADR 0005. `shared/bait-site-state-machine-cases.json` is the
  * contract: this function must give the same result as the Java BaitSiteStateMachine for
  * every case in it.

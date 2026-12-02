@@ -99,19 +99,19 @@ describe('project list', () => {
     expect(screen.queryByText(ptBR.projects.empty)).toBeNull()
   })
 
-  test('a queued project shows the pending mark; a confirmed one does not', async () => {
+  test('a queued project, like a confirmed one, shows only its name: "aguardando envio" is only in Ajustes (AA11)', async () => {
     await setup(async (store) => {
       await store.replaceProjects([project('p-1', 'Apiário')])
       await store.enqueue({ kind: 'createProject', projectId: 'p-2', name: 'Offline' })
     })
 
-    expect(within(await row('Offline')).getByText(ptBR.projects.pendingMark, { exact: false })).toBeTruthy()
-    expect(within(await row('Apiário')).queryByText(ptBR.projects.pendingMark, { exact: false })).toBeNull()
+    expect((await row('Offline')).textContent).toBe('Offline')
+    expect((await row('Apiário')).textContent).toBe('Apiário')
   })
 })
 
 describe('rejected row', () => {
-  test('VALIDATION_FAILED shows the name message; another code the generic one; no pending mark', async () => {
+  test('VALIDATION_FAILED shows the name message; another code the generic one', async () => {
     await setup(async (store) => {
       await rejectedProject(store, 'p-1', 'Blank', { status: 400, code: 'VALIDATION_FAILED' })
       await rejectedProject(store, 'p-2', 'Other', { status: 409, code: 'ID_ALREADY_EXISTS' })
@@ -119,7 +119,6 @@ describe('rejected row', () => {
 
     const blank = await row('Blank')
     expect(within(blank).getByText(ptBR.projects.rejectedName)).toBeTruthy()
-    expect(within(blank).queryByText(ptBR.projects.pendingMark, { exact: false })).toBeNull()
     const other = await row('Other')
     expect(within(other).getByText(ptBR.projects.rejectedOther)).toBeTruthy()
     expect(within(other).queryByText(ptBR.projects.rejectedName)).toBeNull()
@@ -183,7 +182,7 @@ describe('rejected row', () => {
   })
 })
 
-test('a queued bait site does not mark its project as pending', async () => {
+test('a queued bait site adds nothing to its project row', async () => {
   await setup(async (store) => {
     await store.replaceProjects([project('p-1', 'Apiário')])
     await store.enqueue({
@@ -198,5 +197,5 @@ test('a queued bait site does not mark its project as pending', async () => {
     })
   })
 
-  expect(within(await row('Apiário')).queryByText(ptBR.projects.pendingMark, { exact: false })).toBeNull()
+  expect((await row('Apiário')).textContent).toBe('Apiário')
 })

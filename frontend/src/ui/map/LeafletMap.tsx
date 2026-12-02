@@ -113,6 +113,16 @@ const PRIORITY_Z_STEP = 100
 /** reveal() leaves an item alone while it is at least this far inside the visible strip. */
 const REVEAL_MARGIN_PX = 32
 
+/**
+ * The view's centre that puts the point at container point (x, y) at zoom z: the point moved
+ * back by (x, y)'s offset from the container's middle. Shared by placeAt and bringIntoView.
+ */
+function centreFor(map: L.Map, point: L.LatLngExpression, z: number, x: number, y: number): L.LatLng {
+  const size = map.getSize()
+  const offset = L.point(x - size.x / 2, y - size.y / 2)
+  return map.unproject(map.project(point, z).subtract(offset), z)
+}
+
 /** A site marker or a stack, as the map draws it: one keyed sync for both. */
 interface Drawn {
   /** A site's id, or a stack's key ("stack:…", never a bare id). */
@@ -226,6 +236,14 @@ export interface LeafletMapHandle {
    * (slice F4-7: the site panel must not cover its site).
    */
   reveal(key: string, insets: { top: number; bottom: number }): void
+  /**
+   * Zooms to the current zoom or `minZoom`, whichever is closer, clamped to the map's maximum,
+   * and puts the item with this key (a site's id or a stack's key) halfway across, in the
+   * middle of the strip between `insets.top` and `insets.bottom` pixels from the map's edges,
+   * even when it is already visible; nothing when it is not on the map (slice F5-2a: a site
+   * opened from the Lista). Reported by onViewChange like any move.
+   */
+  bringIntoView(key: string, insets: { top: number; bottom: number }, minZoom: number): void
 }
 
 export interface LeafletMapProps {
@@ -395,10 +413,7 @@ function LeafletMap({
         const map = mapRef.current
         if (map === null) return
         const z = Math.min(zoom, map.getMaxZoom())
-        const size = map.getSize()
-        // The centre is the point moved back by (x, y)'s offset from the container's middle.
-        const offset = L.point(x - size.x / 2, y - size.y / 2)
-        map.setView(map.unproject(map.project([latitude, longitude], z).subtract(offset), z), z)
+        map.setView(centreFor(map, [latitude, longitude], z, x, y), z)
       },
       focusItem(key) {
         entriesRef.current.get(key)?.marker.getElement()?.focus()
@@ -413,6 +428,15 @@ function LeafletMap({
         if (y >= top + REVEAL_MARGIN_PX && y <= bottom - REVEAL_MARGIN_PX) return
         // Positive dy moves the view down, so the item goes up by dy on the screen.
         map.panBy([0, y - (top + bottom) / 2])
+      },
+      bringIntoView(key, insets, minZoom) {
+        const map = mapRef.current
+        const entry = entriesRef.current.get(key)
+        if (map === null || entry === undefined) return
+        const z = Math.min(Math.max(map.getZoom(), minZoom), map.getMaxZoom())
+        const size = map.getSize()
+        const middle = (insets.top + (size.y - insets.bottom)) / 2
+        map.setView(centreFor(map, entry.marker.getLatLng(), z, size.x / 2, middle), z)
       },
     }),
     [],

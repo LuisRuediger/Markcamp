@@ -82,7 +82,7 @@ test('loading, then the project name as the title', async () => {
   expect(await screen.findByRole('heading', { name: 'Apiário' })).toBeTruthy()
 })
 
-test("rows in the view's order with name, status and the date of the last event", async () => {
+test("rows in the view's order with name, status and since when (the last record that changed it)", async () => {
   await setup(async (store) => {
     // Names in the opposite order of the ids: the screen keeps the id order.
     await confirmedProject(
@@ -93,35 +93,38 @@ test("rows in the view's order with name, status and the date of the last event"
         event('e-2', 's-2', 'INSTALLED', local(11, 4)),
         event('e-3', 's-2', 'ACTIVITY', local(11, 9)),
         event('e-4', 's-2', 'CAPTURED', local(11, 10)),
+        // Changes no status: "desde" stays on the capture's date (decision AA12 of slice F5-2a).
+        event('e-5', 's-2', 'INSPECTED', local(11, 11)),
       ],
     )
     await store.enqueue(createSite('s-3', 'Isca nova', local(11, 12)))
   })
 
   await screen.findByText('Isca nova')
+  // No "aguardando envio" on the queued site: that shows only in Ajustes (AA11).
   expect(rowTexts()).toEqual([
     'Zeta · Armada · desde 03/11',
     'Alfa · Capturada · desde 10/11',
-    'Isca nova · Armada · desde 12/11 · aguardando envio',
+    'Isca nova · Armada · desde 12/11',
   ])
 })
 
-test('a site with no event left shows its status and no date', async () => {
+test('a site with no event left shows its status, no date and no pending mark', async () => {
   await setup(async (store) => {
     await confirmedProject(store, [site('s-1', 'Isca 1')], [event('e-1', 's-1', 'INSTALLED', local(11, 3))])
     await store.enqueue({ kind: 'voidEvent', projectId: P, baitSiteId: 's-1', eventId: 'e-1' })
   })
 
-  expect((await row('Isca 1')).textContent).toBe('Isca 1 · Vazia · aguardando envio')
+  expect((await row('Isca 1')).textContent).toBe('Isca 1 · Vazia')
 })
 
-test('a confirmed site with only a pending event shows the pending mark', async () => {
+test('a confirmed site with a pending event: its status and date, no pending mark (AA11)', async () => {
   await setup(async (store) => {
     await confirmedProject(store, [site('s-1', 'Isca 1')], [event('e-1', 's-1', 'INSTALLED', local(11, 3))])
     await store.enqueue(recordEvent('s-1', 'e-2', 'ACTIVITY', local(11, 5)))
   })
 
-  expect((await row('Isca 1')).textContent).toBe('Isca 1 · Com atividade · desde 05/11 · aguardando envio')
+  expect((await row('Isca 1')).textContent).toBe('Isca 1 · Com atividade · desde 05/11')
 })
 
 test("a row shows its site's status mark beside the name button, not in it", async () => {
@@ -138,7 +141,7 @@ test("a row shows its site's status mark beside the name button, not in it", asy
 })
 
 describe('rejected site', () => {
-  test('createBaitSite: its text and no pending mark', async () => {
+  test('createBaitSite: its text', async () => {
     await setup(async (store) => {
       await confirmedProject(store)
       await rejected(store, createSite('s-1', 'Isca 1', local(11, 12)))
@@ -146,10 +149,9 @@ describe('rejected site', () => {
 
     const item = await row('Isca 1')
     expect(within(item).getByText(ptBR.sites.rejectedSite)).toBeTruthy()
-    expect(item.textContent).not.toContain(ptBR.sites.pendingMark)
   })
 
-  test('recordEvent: names the type and the local date and time; no pending mark', async () => {
+  test('recordEvent: names the type and the local date and time', async () => {
     await setup(async (store) => {
       await confirmedProject(store, [site('s-1', 'Isca 1')], [event('e-1', 's-1', 'INSTALLED', local(11, 3))])
       await rejected(store, recordEvent('s-1', 'e-2', 'ACTIVITY', local(11, 12, 15, 30)))
@@ -157,7 +159,6 @@ describe('rejected site', () => {
 
     const item = await row('Isca 1')
     expect(within(item).getByText('Não foi possível salvar: Atividade de 12/11, 15:30.')).toBeTruthy()
-    expect(item.textContent).not.toContain(ptBR.sites.pendingMark)
   })
 
   test('voidEvent of a confirmed event: names that event', async () => {
@@ -170,7 +171,7 @@ describe('rejected site', () => {
       await rejected(store, { kind: 'voidEvent', projectId: P, baitSiteId: 's-1', eventId: 'e-2' })
     })
 
-    expect(within(await row('Isca 1')).getByText('Não foi possível anular: Captura de 13/11, 08:05.')).toBeTruthy()
+    expect(within(await row('Isca 1')).getByText('Não foi possível apagar: Captura de 13/11, 08:05.')).toBeTruthy()
   })
 
   test('an event that is nowhere: the generic text', async () => {

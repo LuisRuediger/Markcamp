@@ -210,12 +210,14 @@ describe('navigation', () => {
   const aimHint = () => screen.queryByText(ptBR.map.aimHint)
   const newProjectHeading = () => screen.queryByRole('heading', { name: ptBR.projects.newProject })
   const settingsHeading = () => screen.queryByRole('heading', { name: ptBR.settings.title })
-  /** The Site screen's title (level 1): the site panel's is a level 2 heading with the same name. */
-  const siteHeading = () => screen.queryByRole('heading', { level: 1, name: 'Isca 1' })
-  const findSiteHeading = () => screen.findByRole('heading', { level: 1, name: 'Isca 1' })
   const recordHeading = () => screen.queryByRole('heading', { name: 'Registrar inspeção' })
   /** The site panel over the map (slice F4-7). */
   const sitePanel = () => screen.queryByRole('region', { name: 'Isca 1' })
+  /** The site panel open and compact: not the full history (slice F5-2a). */
+  const compactPanelShown = () => {
+    const panel = sitePanel()
+    return panel !== null && !panel.classList.contains('site-panel--history') && screen.queryByRole('button', { name: ptBR.map.panelHistory }) !== null
+  }
 
   /** The zoom of the tiles the map asked for. */
   function tileZoom(): number {
@@ -283,40 +285,33 @@ describe('navigation', () => {
     expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
   })
 
-  test('a marker opens the site panel; "Ver histórico completo" opens the Site screen; Voltar goes back to the map with the panel open', async () => {
+  test('a marker opens the site panel; "Ver histórico completo" stays on the map, no new screen, the bar still there (slice F5-2a)', async () => {
     await renderReady()
     await openProject()
 
     click('Isca 1, Armada')
-    expect(sitePanel()).not.toBeNull()
-    // Still the map: the panel is over it.
-    expect(mapShown()).toBe(true)
-    expect(siteHeading()).toBeNull()
+    expect(compactPanelShown()).toBe(true)
 
     click(ptBR.map.panelHistory)
-    expect(await findSiteHeading()).toBeTruthy()
-    expect(mapShown()).toBe(false)
-    // No bar on Site.
-    expect(screen.queryByRole('navigation')).toBeNull()
-
-    back()
-    expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
-    expect(siteHeading()).toBeNull()
-    expect(sitePanel()).not.toBeNull()
+    // Still the map, with the panel turned into the history over it.
+    expect(mapShown()).toBe(true)
+    expect(sitePanel()?.classList.contains('site-panel--history')).toBe(true)
+    expect(screen.getByRole('heading', { name: ptBR.sites.historyHeading })).toBeTruthy()
+    expect(screen.getByRole('button', { name: ptBR.nav.map }).getAttribute('aria-current')).toBe('page')
+    expect(screen.queryByRole('button', { name: ptBR.nav.back })).toBeNull()
   })
 
-  test('a site on the Lista opens the Site screen; Voltar goes back to the Lista', async () => {
+  test('a site on the Lista opens the map, Mapa current in the bar, with its panel open and compact (AA5)', async () => {
     await renderReady()
     await openList()
     expect(listHeading()).toBeTruthy()
 
     click('Isca 1')
-    await findSiteHeading()
-    expect(listHeading()).toBeNull()
 
-    back()
-    expect(listHeading()).toBeTruthy()
-    expect(mapShown()).toBe(false)
+    expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+    expect(listHeading()).toBeNull()
+    expect(compactPanelShown()).toBe(true)
+    expect(screen.getByRole('button', { name: ptBR.nav.map }).getAttribute('aria-current')).toBe('page')
   })
 
   test('the map watches the position once, in the New site mode too (slices F4-3 and F5-1)', async () => {
@@ -500,7 +495,7 @@ describe('navigation', () => {
     expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
   })
 
-  test("creating a project goes back to Projects, with the new project's row pending", async () => {
+  test("creating a project goes back to Projects, with the new project's row and no pending mark (AA11)", async () => {
     const { local, store } = await renderReady()
     // This fake's submit enqueues for real, so the merge view shows the new row.
     local.submit.mockImplementation(async (payload) => {
@@ -515,7 +510,7 @@ describe('navigation', () => {
     const row = (await screen.findByRole('button', { name: 'Sítio novo' })).closest('li')
     expect(projectsHeading()).toBeTruthy()
     expect(newProjectHeading()).toBeNull()
-    expect(row?.textContent).toContain(ptBR.projects.pendingMark)
+    expect(row?.textContent).toBe('Sítio novo')
   })
 
   test('first use, no project opened: + on Projects opens Novo projeto, and Ajustes opens', async () => {
@@ -581,10 +576,12 @@ describe('navigation', () => {
     zoomIn()
     expect(tileZoom()).toBe(18)
 
-    // Through the panel, the Site screen and back.
+    // Through the panel, its history, the Record screen and back.
     click('Isca 1, Armada')
     click(ptBR.map.panelHistory)
-    await findSiteHeading()
+    click(ptBR.map.closeHistory)
+    click(ptBR.sites.eventTypes.INSPECTED)
+    expect(recordHeading()).toBeTruthy()
     back()
     await screen.findByText('Apiário · 2 iscas')
     expect(tileZoom()).toBe(18)
@@ -942,33 +939,8 @@ describe('navigation', () => {
     })
   })
 
-  describe('Site and Record screens (decision L2 of slice F3-3a)', () => {
-    /** The Site screen of Isca 1, through the map's panel and "Ver histórico completo". */
-    async function openSite() {
-      await openPanel()
-      click(ptBR.map.panelHistory)
-      await findSiteHeading()
-    }
-
-    test('from the Site screen, a type button opens Record; Voltar goes back to the Site screen, then to the map', async () => {
-      await renderReady()
-
-      await openSite()
-      click(ptBR.sites.eventTypes.INSPECTED)
-      expect(recordHeading()).toBeTruthy()
-      expect(siteHeading()).toBeNull()
-
-      back()
-      expect(await findSiteHeading()).toBeTruthy()
-      expect(recordHeading()).toBeNull()
-
-      back()
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
-      expect(siteHeading()).toBeNull()
-      expect(sitePanel()).not.toBeNull()
-    })
-
-    test('from the panel, a type button opens Record; Voltar goes back to the map with the panel open', async () => {
+  describe('the Record screen, opened from the site panel (slices F3-3a and F5-2a)', () => {
+    test('a type button opens Record; Voltar goes back to the map with the panel open and compact', async () => {
       await renderReady()
       await openPanel()
 
@@ -979,11 +951,23 @@ describe('navigation', () => {
       back()
       expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
       expect(recordHeading()).toBeNull()
-      expect(siteHeading()).toBeNull()
-      expect(sitePanel()).not.toBeNull()
+      expect(compactPanelShown()).toBe(true)
     })
 
-    test("'queued' on Record opened from the panel goes back to the map with the panel open", async () => {
+    test('opened from the full history\'s compact side, Record comes back compact, not to the history', async () => {
+      await renderReady()
+      await openPanel()
+      click(ptBR.map.panelHistory)
+      click(ptBR.map.closeHistory)
+
+      click(ptBR.sites.eventTypes.INSPECTED)
+      back()
+
+      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(compactPanelShown()).toBe(true)
+    })
+
+    test("'queued' on Record goes back to the map with the panel open and compact", async () => {
       const { local } = await renderReady()
       await openPanel()
       click(ptBR.sites.eventTypes.INSPECTED)
@@ -992,42 +976,29 @@ describe('navigation', () => {
       click(ptBR.sites.save)
 
       expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
-      expect(sitePanel()).not.toBeNull()
+      expect(compactPanelShown()).toBe(true)
       expect(local.submit).toHaveBeenCalledOnce()
       expect(local.submit.mock.calls[0]?.[0]).toMatchObject({ kind: 'recordEvent', baitSiteId: 's-1', type: 'INSPECTED' })
     })
 
-    test('from the Lista, Record then Voltar twice goes back to the Lista', async () => {
+    test('from a site opened on the Lista, Record then Voltar goes back to the map with its panel', async () => {
       await renderReady()
       await openList()
       click('Isca 1')
-      await findSiteHeading()
+      await screen.findByText('Apiário · 2 iscas')
 
       click(ptBR.sites.eventTypes.INSPECTED)
       back()
-      await findSiteHeading()
-      back()
 
-      expect(listHeading()).toBeTruthy()
+      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(compactPanelShown()).toBe(true)
+      expect(listHeading()).toBeNull()
     })
 
-    test("'queued' on Record goes back to the Site screen", async () => {
+    test('a new ready snapshot starts at Projects, even from Record', async () => {
       const { local } = await renderReady()
-      await openSite()
+      await openPanel()
       click(ptBR.sites.eventTypes.INSPECTED)
-      await screen.findByRole('heading', { name: 'Registrar inspeção' })
-
-      click(ptBR.sites.save)
-
-      expect(await findSiteHeading()).toBeTruthy()
-      expect(recordHeading()).toBeNull()
-      expect(local.submit).toHaveBeenCalledOnce()
-      expect(local.submit.mock.calls[0]?.[0]).toMatchObject({ kind: 'recordEvent', baitSiteId: 's-1', type: 'INSPECTED' })
-    })
-
-    test('a new ready snapshot starts at Projects, even from the Site screen', async () => {
-      const { local } = await renderReady()
-      await openSite()
 
       const next = createReadyLocalSession()
       const nextSnapshot = next.local.getSnapshot()
@@ -1038,11 +1009,11 @@ describe('navigation', () => {
 
       // After the start is decided: the new store has no last project.
       expect(await screen.findByRole('heading', { name: ptBR.projects.title })).toBeTruthy()
-      expect(siteHeading()).toBeNull()
+      expect(recordHeading()).toBeNull()
       expect(await screen.findByText(ptBR.projects.empty)).toBeTruthy()
     })
 
-    test('no sync bar, no Sair and no bottom bar on Site or Record', async () => {
+    test('no sync bar, no Sair and no bottom bar on Record', async () => {
       await renderReady()
       const anyShown = () =>
         [
@@ -1052,9 +1023,7 @@ describe('navigation', () => {
           screen.queryByRole('navigation'),
         ].some((element) => element !== null)
 
-      await openSite()
-      expect(anyShown()).toBe(false)
-
+      await openPanel()
       click(ptBR.sites.eventTypes.INSPECTED)
       expect(recordHeading()).toBeTruthy()
       expect(anyShown()).toBe(false)

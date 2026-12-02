@@ -1,5 +1,5 @@
-import { BAIT_SITE_EVENT_TYPES, replay, type BaitSiteEventType, type ReplayEvent } from './baitSiteStateMachine'
-import { compareHistoryOrder, sortIntoHistoryOrder, type HistoryOrderKey } from './historyOrder'
+import { BAIT_SITE_EVENT_TYPES, replay, statusAfter, type BaitSiteEventType, type ReplayEvent } from './baitSiteStateMachine'
+import { compareHistoryOrder, sortIntoHistoryOrder, type HistoryInstant, type HistoryOrderKey } from './historyOrder'
 import type { BaitSiteView, EventView } from './localMerge'
 
 // What the bait site screens need to know before offering an action (slice F3). Nothing is
@@ -27,9 +27,15 @@ export function suggestBaitSiteName(existingNames: readonly string[]): string {
   return `Isca ${highest + 1}`
 }
 
-/** The site, one of its events or a void of one is still in the queue. */
-export function hasPendingChanges(site: BaitSiteView): boolean {
-  return site.pending || site.events.some((event) => event.pending) || site.pendingVoidEventIds.length > 0
+/**
+ * Since when the site is in its status (decision AA12 of slice F5-2a): the occurredAt of the
+ * last event in site.events whose type changes the status (statusAfter not null), confirmed or
+ * pending; null when there is none. An inspection or an identification after a capture does
+ * not move it. site.events is already in history order and holds only non-voided events, so
+ * the last one found is the latest: never sorted here.
+ */
+export function statusSince(site: BaitSiteView): HistoryInstant | null {
+  return site.events.findLast((event) => statusAfter(event.type) !== null)?.occurredAt ?? null
 }
 
 /**

@@ -11,6 +11,7 @@ import {
 import type { RecordableType } from '../core/baitSiteRules'
 import type { LocalCommands } from '../core/localCommands'
 import type { BaitSiteView, ProjectListEntry, ProjectView } from '../core/localMerge'
+import type { LocalSession } from '../core/localSession'
 import type { LocalSpecies, Observable } from '../core/localStore'
 import type { GeolocationPort, HeadingPort } from '../core/ports'
 import { ptBR } from './i18n/pt-BR'
@@ -28,16 +29,21 @@ import { useCompass, type CompassNotice } from './map/useCompass'
 import { usePosition } from './map/usePosition'
 
 // The map of one project, the app's main screen (decision M1-c of slice F4-1). Reads the
-// project's merged view, like the Project screen. It writes exactly one thing:
-// commands.createBaitSite, from the New site panel (slice F5-1). The bottom bar is not part of
-// it: App puts it under the screens that have it. While it is open (and the page is visible)
-// it watches the device's position, kept in memory only (slice F4-3), and, while the compass
-// is on and allowed, the device's heading (slices F4-5 and F5-1). Tapping a site opens its
-// panel over the map (slice F4-7); the open site is App's state, so it survives a trip to
-// Record or Site. Either panel, the site's or a stack's, pans the map when it covers what was
-// tapped (Y7, Y7-b). New site is a mode of this map (decision C3-b of slice F5-1): a fixed
-// crosshair, the user drags the map under it, and a panel at the bottom saves the point under
-// the crosshair; sites are shown but cannot be tapped meanwhile.
+// project's merged view, like the Lista. Its writes, still the only writes ui has besides
+// local.rememberProject (the rule of slice F2d-2): commands.createBaitSite, from the New site
+// panel (slice F5-1); and from the site panel (slice F5-2a), commands.voidEvent and
+// commands.recordEvent for an identification (the full history), and local.retry and
+// local.discard (a site's rejection). The bottom bar is not part of it: App puts it under the
+// screens that have it. While it is open (and the page is visible) it watches the device's
+// position, kept in memory only (slice F4-3), and, while the compass is on and allowed, the
+// device's heading (slices F4-5 and F5-1). Tapping a site opens its panel over the map (slice
+// F4-7), where everything about the site happens, its full history included (slice F5-2a); the
+// open site is App's state, so it survives a trip to Record. Either panel, the site's or a
+// stack's, pans the map when it covers what was tapped (Y7, Y7-b); a site opened from the
+// Lista is brought into the middle of the map instead (AA5). New site is a mode of this map
+// (decision C3-b of slice F5-1): a fixed crosshair, the user drags the map under it, and a
+// panel at the bottom saves the point under the crosshair; sites are shown but cannot be
+// tapped meanwhile.
 
 /** How long a notice stays (decisions U6-b of slice F4-3 and W7 of slice F4-5). */
 const NOTICE_MS = 6000
@@ -53,6 +59,10 @@ const AIM_PANEL_BOTTOM_PX = 22
 const AIM_PANEL_HEIGHT_PX = 281
 /** The crosshair starts on the user's position at this zoom (slice F5-1). */
 const AIM_ZOOM = 18
+/** A site opened from the Lista is shown at least this close (decision AA5 of slice F5-2a). */
+const FROM_LIST_MIN_ZOOM = 17
+/** The full history starts this far under the header card (slice F5-2a). */
+const HISTORY_GAP_PX = 12
 
 /**
  * Where the crosshair is, in the map screen's pixels: halfway across, and in the middle of the
@@ -93,10 +103,15 @@ export interface MapScreenProps {
   openSiteId: string | null
   /** Opens (an id) or closes (null) the site panel. */
   onOpenSiteChange: (baitSiteId: string | null) => void
+  /**
+   * The open site was opened from the Lista (decision AA5 of slice F5-2a) and not shown yet: the
+   * map brings it into the middle instead of revealing it, and does not jump to the position.
+   */
+  openSiteFromList: boolean
+  /** The site opened from the Lista was brought into view: App forgets where it came from. */
+  onOpenSiteShown: () => void
   /** A type button of the site panel: the Record screen, coming back to this map. */
   onRecord: (baitSiteId: string, type: RecordableType) => void
-  /** "Ver histórico completo": the Site screen, coming back to this map. */
-  onOpenHistory: (baitSiteId: string) => void
   /** Watched while this screen is mounted and the page is visible. */
   geolocation: GeolocationPort
   /** Listened to while the compass is on and allowed, this screen is mounted, the page visible and the screen in portrait. */
@@ -113,8 +128,10 @@ export interface MapScreenProps {
   newSite: { readonly suggestedName: string } | null
   /** Closes the mode: the X, Escape, or the site saved. */
   onNewSiteClose: () => void
-  /** The map's only write, from the New site panel. */
-  commands: Pick<LocalCommands, 'createBaitSite'>
+  /** createBaitSite from the New site panel; voidEvent and recordEvent from the site panel's history. */
+  commands: Pick<LocalCommands, 'createBaitSite' | 'recordEvent' | 'voidEvent'>
+  /** A site's rejection, fixed from the site panel. */
+  local: Pick<LocalSession, 'retry' | 'discard'>
 }
 
 /** The design's logo: a honey hexagon with a location pin. Decorative: "MarkCamp" is next to it. */
@@ -197,11 +214,13 @@ function ProjectMap({
   newSite,
   onNewSiteClose,
   commands,
+  local,
   onViewChange,
   openSiteId,
   onOpenSiteChange,
+  openSiteFromList,
+  onOpenSiteShown,
   onRecord,
-  onOpenHistory,
 }: ProjectMapProps) {
   // Same arrays while the sites do not change: the map then has nothing to synchronise, and
   // the grouping runs only when the sites change, never on a zoom or a pan (slice F4-6).
@@ -219,17 +238,34 @@ function ProjectMap({
   // The map opens on the position (decision U5-b of slice F4-3): once per mount, on the first
   // reading, only if the map started with no saved view and the user has not moved it yet.
   // savedView as it was when the map was created: App saves every later move, the jump's too,
-  // so coming back to this map later keeps that view and never jumps.
+  // so coming back to this map later keeps that view and never jumps. Never when the map was
+  // opened from the Lista (AA5 of slice F5-2a): the site is what the user asked to see, and
+  // the position may be far from it.
   const [startedWithoutView] = useState(savedView === null)
+  const [openedFromList] = useState(openSiteFromList)
   const firstReadingSeen = useRef(false)
   // While aiming, the crosshair's own start (below) takes that reading instead.
   useEffect(() => {
     if (reading === null || firstReadingSeen.current) return
     firstReadingSeen.current = true
     const map = mapRef.current
-    if (aiming || !startedWithoutView || map === null || map.touchedByUser()) return
+    if (aiming || !startedWithoutView || openedFromList || map === null || map.touchedByUser()) return
     map.centerOn(reading.latitude, reading.longitude)
-  }, [reading, startedWithoutView, aiming])
+  }, [reading, startedWithoutView, openedFromList, aiming])
+
+  // Where the full history starts (slice F5-2a): just under the header card, in this screen's
+  // pixels, measured when the map opens and on every window resize. A layout effect: measured
+  // before the first paint. Never from the panel's own box.
+  const [historyTop, setHistoryTop] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    const measure = () => {
+      const header = headerRef.current
+      if (header !== null) setHistoryTop(header.offsetTop + header.offsetHeight + HISTORY_GAP_PX)
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [])
 
   // The crosshair's place, measured when the mode opens and on every window resize; kept in
   // state so the crosshair renders there. A layout effect: measured before the first paint.
@@ -369,11 +405,21 @@ function ProjectMap({
     if (openSiteId !== null && foundSite === undefined) onOpenSiteChange(null)
   }, [openSiteId, foundSite, onOpenSiteChange])
 
-  // The panel opened, switched site, or was there on mount (back from Record or Site): if it
-  // covers its site, the map pans just enough to show it between the header card and the panel
-  // (Y7). A passive effect, not a layout one: on mount, LeafletMap creates the map and draws
-  // its items in its own passive effects, which run before this one (children first), but
-  // after every layout effect, where the item would not be on the map yet.
+  // Whether the open site came from the Lista, read by the effect below without being one of
+  // its dependencies: App clears it once the site is shown, and that must not pan again.
+  // Updated in an effect declared before that one, so it always reads this render's values.
+  const fromList = useRef({ openSiteFromList, onOpenSiteShown })
+  useEffect(() => {
+    fromList.current = { openSiteFromList, onOpenSiteShown }
+  })
+
+  // The panel opened, switched site, or was there on mount (back from Record): if it covers its
+  // site, the map pans just enough to show it between the header card and the panel (Y7). A site
+  // opened from the Lista is brought into the middle of that strip instead, at zoom 17 at least
+  // (AA5 of slice F5-2a), once. On the shown site, not the panel's mode: opening the full
+  // history does not pan again. A passive effect, not a layout one: on mount, LeafletMap creates
+  // the map and draws its items in its own passive effects, which run before this one (children
+  // first), but after every layout effect, where the item would not be on the map yet.
   const shownSiteId = openSite?.id ?? null
   useEffect(() => {
     if (shownSiteId === null || openSiteKey === null) return
@@ -382,10 +428,16 @@ function ProjectMap({
     const panel = sitePanelRef.current
     if (main === null || header === null || panel === null) return
     const box = main.getBoundingClientRect()
-    mapRef.current?.reveal(openSiteKey, {
+    const insets = {
       top: header.getBoundingClientRect().bottom - box.top,
       bottom: box.bottom - panel.getBoundingClientRect().top,
-    })
+    }
+    if (fromList.current.openSiteFromList) {
+      mapRef.current?.bringIntoView(openSiteKey, insets, FROM_LIST_MIN_ZOOM)
+      fromList.current.onOpenSiteShown()
+      return
+    }
+    mapRef.current?.reveal(openSiteKey, insets)
   }, [shownSiteId, openSiteKey])
 
   // The stack panel does the same for its stack (decision Y7-b), when it opens and when it
@@ -582,17 +634,20 @@ function ProjectMap({
         <StackPanel key={openKey} panelRef={panelRef} sites={openSites} onOpenSite={handleStackRow} onClose={closePanel} />
       )}
       {/* The same place as the stack panel; never both. Keyed by the site: another site is a
-          new panel, and its title gets the focus. */}
+          new panel, compact, and its title gets the focus. */}
       {openSite !== undefined && (
         <SitePanel
           key={openSite.id}
           panelRef={sitePanelRef}
+          projectId={project.id}
           site={openSite}
           project={project}
           species={species}
+          local={local}
+          commands={commands}
+          historyTop={historyTop}
           onClose={closeSitePanel}
           onRecord={(type) => onRecord(openSite.id, type)}
-          onOpenHistory={() => onOpenHistory(openSite.id)}
         />
       )}
       {newSite !== null && (

@@ -15,7 +15,6 @@ import ProjectScreen from './ProjectScreen'
 import RecordEventScreen from './RecordEventScreen'
 import SettingsScreen from './SettingsScreen'
 import SignInScreen from './SignInScreen'
-import SiteScreen from './SiteScreen'
 import { startScreen, type StartScreen } from './startScreen'
 
 // Never getIdentity: the uid must not reach ui.
@@ -47,49 +46,26 @@ type InnerProps = Omit<AppProps, 'installed'> & { compassPermission: CompassPerm
 type ReadySnapshot = Extract<LocalSessionSnapshot, { readonly status: 'ready' }>
 
 // Navigation (decisions J2 of slice F3, L2 of slice F3-3a, R6 and R7 of slice F4-1, T2 and T7
-// of slice F4-2a): screens kept in memory, no router. Map, List, Projects and Settings have
-// the bottom bar; Site and Record have "Voltar", which goes back to the screen they were
-// opened from (`from`). Record keeps its site's `from`, so the Site screen it returns to still
-// knows its own way back. New project opens only from Projects and goes back there. Record
-// opened from the map's site panel goes back to the map (`back`, slice F4-7), where the panel
-// reopens from `openSite`; opened from the Site screen, it goes back there. New site is not a
-// screen but a mode of the map (decision C3-b of slice F5-1, `newSite`): the + on Mapa, Lista
-// and Ajustes opens the current project's map in it, and closing or saving leaves the user on
-// the map.
-type SiteOrigin = 'map' | 'list'
+// of slice F4-2a, C2-b of slice F5-2a): screens kept in memory, no router. Map, List, Projects
+// and Settings have the bottom bar. There is no Site screen: everything about a site happens
+// in its panel over the map, its full history included (slice F5-2a). Record opens only from
+// that panel, and its "Voltar" and "Salvar" go back to the map, where the panel reopens,
+// compact, from `openSite`. A site on the Lista opens the map with that site's panel open
+// (AA5). New project opens only from Projects and goes back there. New site is not a screen
+// but a mode of the map (decision C3-b of slice F5-1, `newSite`): the + on Mapa, Lista and
+// Ajustes opens the current project's map in it, and closing or saving leaves the user on the
+// map.
 type Screen =
   | { readonly kind: 'projects' }
   | { readonly kind: 'settings' }
   | { readonly kind: 'newProject' }
   | { readonly kind: 'map'; readonly projectId: string }
   | { readonly kind: 'list'; readonly projectId: string }
-  | { readonly kind: 'site'; readonly projectId: string; readonly baitSiteId: string; readonly from: SiteOrigin }
-  | {
-      readonly kind: 'record'
-      readonly projectId: string
-      readonly baitSiteId: string
-      readonly type: RecordableType
-      readonly from: SiteOrigin
-      /** Where its "Voltar" and "Salvar" go: the Site screen, or the map with the panel open. */
-      readonly back: 'site' | 'map'
-    }
+  | { readonly kind: 'record'; readonly projectId: string; readonly baitSiteId: string; readonly type: RecordableType }
 
 const PROJECTS: Screen = { kind: 'projects' }
 const SETTINGS: Screen = { kind: 'settings' }
 const NEW_PROJECT: Screen = { kind: 'newProject' }
-
-/** The bar screen of a tab, for the current project. */
-function tabScreen(tab: NavTab, projectId: string): Screen {
-  switch (tab) {
-    case 'projects':
-      return PROJECTS
-    case 'settings':
-      return SETTINGS
-    case 'map':
-    case 'list':
-      return { kind: tab, projectId }
-  }
-}
 
 /** Everything navigation keeps in memory while the app is open, for one local session. */
 interface Nav {
@@ -121,10 +97,12 @@ interface Nav {
   readonly newSite: { readonly projectId: string; readonly suggestedName: string } | null
   /**
    * The site whose panel is open on its project's map (decision Y8 of slice F4-7), so coming
-   * back from Record or Site reopens it. Memory only, like mapView; any screen other than that
-   * project's map, Site or Record closes it.
+   * back from Record reopens it. Memory only, like mapView; any screen other than that
+   * project's map or Record closes it. `fromList`: opened from the Lista and not shown yet, so
+   * the map brings it into view instead of jumping to the position (AA5 of slice F5-2a); every
+   * other way of opening a panel sets false, and the map clears it once the site is shown.
    */
-  readonly openSite: { readonly projectId: string; readonly baitSiteId: string } | null
+  readonly openSite: { readonly projectId: string; readonly baitSiteId: string; readonly fromList: boolean } | null
 }
 
 /** Where a session opens, decided once per ready snapshot (slice F4-2b). Never a saved map view. */
@@ -207,11 +185,12 @@ function Ready({
   // project is remembered for the next start: here, not in the updater, which must stay pure
   // (StrictMode runs it twice). local.rememberProject is ui's only write outside the
   // localCommands commands, local.retry and local.discard; it never enters the queue.
-  // The site panel stays open only through its project's map, Site and Record screens (Y8):
-  // the bar, the +, Projetos, Ajustes, another project and New project close it. The New site
-  // mode stays only on its project's map (C3-b): the bar's Mapa keeps it; Lista, Projetos,
-  // Ajustes and another project discard it. `newSite` opens it, closing the site panel.
-  const go = (next: Screen, newSite: Nav['newSite'] = null) => {
+  // The site panel stays open only through its project's map and Record screens (Y8): the bar,
+  // the +, Projetos, Ajustes, another project and New project close it. `openSite` opens one
+  // (a site on the Lista, AA5 of slice F5-2a). The New site mode stays only on its project's
+  // map (C3-b): the bar's Mapa keeps it; Lista, Projetos, Ajustes and another project discard
+  // it. `newSite` opens it, closing the site panel.
+  const go = (next: Screen, newSite: Nav['newSite'] = null, openSite: Nav['openSite'] = null) => {
     if ('projectId' in next && next.projectId !== currentProjectId) void local.rememberProject(next.projectId)
     // Z3 (i): the tap that opens the map asks for the compass, inside the tap, before any
     // await. Called after an await (Record's Salvar), Safari answers "outside a gesture" and
@@ -230,14 +209,14 @@ function Ready({
       const keepsPanel =
         newSite === null &&
         current.openSite !== null &&
-        (next.kind === 'map' || next.kind === 'site' || next.kind === 'record') &&
+        (next.kind === 'map' || next.kind === 'record') &&
         next.projectId === current.openSite.projectId
       const keepsNewSite =
         current.newSite !== null && next.kind === 'map' && next.projectId === current.newSite.projectId
       return {
         screen: next,
         currentProjectId: 'projectId' in next ? next.projectId : current.currentProjectId,
-        openSite: keepsPanel ? current.openSite : null,
+        openSite: openSite ?? (keepsPanel ? current.openSite : null),
         newSite: newSite ?? (keepsNewSite ? current.newSite : null),
       }
     })
@@ -314,12 +293,18 @@ function Ready({
           commands={commands}
           savedView={saved !== null && saved.projectId === projectId ? saved.view : null}
           onViewChange={(view) => update(() => ({ mapView: { projectId, view } }))}
+          local={local}
           openSiteId={openSite !== null && openSite.projectId === projectId ? openSite.baitSiteId : null}
           onOpenSiteChange={(baitSiteId) =>
-            update(() => ({ openSite: baitSiteId === null ? null : { projectId, baitSiteId } }))
+            update(() => ({ openSite: baitSiteId === null ? null : { projectId, baitSiteId, fromList: false } }))
           }
-          onRecord={(baitSiteId, type) => go({ kind: 'record', projectId, baitSiteId, type, from: 'map', back: 'map' })}
-          onOpenHistory={(baitSiteId) => go({ kind: 'site', projectId, baitSiteId, from: 'map' })}
+          openSiteFromList={openSite !== null && openSite.projectId === projectId && openSite.fromList}
+          onOpenSiteShown={() =>
+            update((current) => ({
+              openSite: current.openSite === null ? null : { ...current.openSite, fromList: false },
+            }))
+          }
+          onRecord={(baitSiteId, type) => go({ kind: 'record', projectId, baitSiteId, type })}
         />,
       )
     }
@@ -330,28 +315,15 @@ function Ready({
         <ProjectScreen
           view={snapshot.project(projectId)}
           local={local}
-          onOpenSite={(baitSiteId) => go({ kind: 'site', projectId, baitSiteId, from: 'list' })}
+          // The map (the bar's Mapa), with that site's panel open, in one update (AA5).
+          onOpenSite={(baitSiteId) => go({ kind: 'map', projectId }, null, { projectId, baitSiteId, fromList: true })}
         />,
       )
     }
-    case 'site': {
-      const { projectId, baitSiteId, from } = screen
-      return (
-        <SiteScreen
-          projectId={projectId}
-          baitSiteId={baitSiteId}
-          view={snapshot.project(projectId)}
-          local={local}
-          commands={commands}
-          onBack={() => go(tabScreen(from, projectId))}
-          onRecord={(type) => go({ kind: 'record', projectId, baitSiteId, type, from, back: 'site' })}
-        />
-      )
-    }
     case 'record': {
-      const { projectId, baitSiteId, from } = screen
-      const back = () =>
-        go(screen.back === 'map' ? { kind: 'map', projectId } : { kind: 'site', projectId, baitSiteId, from })
+      const { projectId, baitSiteId } = screen
+      // Back to the map, where the panel reopens from openSite, compact.
+      const back = () => go({ kind: 'map', projectId })
       return (
         <RecordEventScreen
           projectId={projectId}

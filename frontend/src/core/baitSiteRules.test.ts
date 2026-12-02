@@ -4,9 +4,9 @@ import {
   checkNewEvent,
   checkVoid,
   effectiveSpeciesId,
-  hasPendingChanges,
   isIdentified,
   recordableEventTypes,
+  statusSince,
   suggestBaitSiteName,
 } from './baitSiteRules'
 import { toHistoryInstant, type HistoryInstant } from './historyOrder'
@@ -78,65 +78,52 @@ describe('suggestBaitSiteName', () => {
   })
 })
 
-describe('hasPendingChanges', () => {
+describe('statusSince (decision AA12 of slice F5-2a)', () => {
   const installed = event('e-1', 'INSTALLED', day(1))
-  const activity = event('e-2', 'ACTIVITY', day(2))
   const queued = (seq: number, payload: QueueItem['payload']): QueueItem => ({ seq, payload, rejection: null })
 
-  test.each<[string, BaitSiteView, boolean]>([
-    [
-      'the site itself is pending',
-      siteWith(
-        [],
-        [
-          queued(1, {
-            kind: 'createBaitSite',
-            projectId: P,
-            baitSiteId: 's-1',
-            name: 'Ipe tree',
-            latitude: -27.1,
-            longitude: -49.1,
-            locationAccuracyM: 5,
-            installation: { id: 'e-1', occurredAt: day(1) },
-          }),
-        ],
-      ),
-      true,
-    ],
-    [
-      'a confirmed site with a pending event',
-      siteWith(
-        [installed],
-        [
-          queued(1, {
-            kind: 'recordEvent',
-            projectId: P,
-            baitSiteId: 's-1',
-            eventId: 'e-2',
-            type: 'ACTIVITY',
-            occurredAt: day(2),
-            speciesId: null,
-            identifiedEventId: null,
-          }),
-        ],
-      ),
-      true,
-    ],
-    [
-      'a confirmed site with a pending void',
-      siteWith([installed, activity], [queued(1, { kind: 'voidEvent', projectId: P, baitSiteId: 's-1', eventId: 'e-2' })]),
-      true,
-    ],
-    ['everything confirmed', siteWith([installed, activity]), false],
-  ])('%s', (_name, site, expected) => {
-    expect(hasPendingChanges(site)).toBe(expected)
+  test('the installation only: its date', () => {
+    expect(statusSince(siteWith([installed]))).toBe(day(1))
   })
 
-  test('the cases above are what they claim', () => {
-    // Guards the table: the void case hides its event, so only pendingVoidEventIds shows it.
-    const voided = siteWith([installed, activity], [queued(1, { kind: 'voidEvent', projectId: P, baitSiteId: 's-1', eventId: 'e-2' })])
-    expect(voided.pending).toBe(false)
-    expect(voided.events.some((candidate) => candidate.pending)).toBe(false)
+  test('a capture then an inspection: the capture date', () => {
+    const site = siteWith([installed, captured('e-2', day(2), null), event('e-3', 'INSPECTED', day(3))])
+
+    expect(statusSince(site)).toBe(day(2))
+  })
+
+  test('a capture then an identification: the capture date', () => {
+    const site = siteWith([installed, captured('e-2', day(2), null), identified('e-3', 'e-2', 'sp-a', day(3))])
+
+    expect(statusSince(site)).toBe(day(2))
+  })
+
+  test('nothing left (every event voided): null', () => {
+    const site = siteWith([installed], [queued(1, { kind: 'voidEvent', projectId: P, baitSiteId: 's-1', eventId: 'e-1' })])
+
+    expect(site.events).toEqual([])
+    expect(statusSince(site)).toBeNull()
+  })
+
+  test('a pending status-changing event counts', () => {
+    const site = siteWith(
+      [installed],
+      [
+        queued(1, {
+          kind: 'recordEvent',
+          projectId: P,
+          baitSiteId: 's-1',
+          eventId: 'e-2',
+          type: 'ACTIVITY',
+          occurredAt: day(4),
+          speciesId: null,
+          identifiedEventId: null,
+        }),
+      ],
+    )
+
+    expect(site.events.at(-1)?.pending).toBe(true)
+    expect(statusSince(site)).toBe(day(4))
   })
 })
 

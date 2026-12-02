@@ -667,6 +667,24 @@ describe('stacks (slice F4-6)', () => {
       expect(zIndex(captured)).toBeGreaterThan(zIndex(empty))
     })
 
+    test('(x1) a site already on the map that changes status: its z-index follows, on the same element', () => {
+      // About 30 m apart: about 56 px at zoom 18 (no stack, STACK_DISTANCE_PX is 48), 28 px at
+      // zoom 17, where the 48 px markers overlap. The northern one is empty, under the armed one.
+      const north = marker('1', 'empty', -27.1, -49.1)
+      const south = marker('2', 'armed', -27.10027, -49.1)
+      const { rerenderWith } = setup([north, south], { latitude: -27.1, longitude: -49.1, zoom: 17 })
+      const northElement = markerButton('Isca 1, empty')
+      const southElement = markerButton('Isca 2, armed')
+      expect(zIndex(northElement)).toBeLessThan(zIndex(southElement))
+
+      // A record deleted in the full history (slice F5-2a): only the look changes.
+      rerenderWith([{ ...north, look: 'captured' }, south])
+
+      expect(markerButton('Isca 1, empty')).toBe(northElement)
+      expect(northElement.classList.contains('map-marker--captured')).toBe(true)
+      expect(zIndex(northElement)).toBeGreaterThan(zIndex(southElement))
+    })
+
     test("a stack's z-index follows its priority", () => {
       setup([], { latitude: -27.1, longitude: -49.1, zoom: 18 }, null, null, [
         stack(['a', 'b'], ['empty', 'empty'], -27.1, -49.1),
@@ -868,6 +886,64 @@ describe('the site panel on the map (slice F4-7)', () => {
 
       expect(panBy).not.toHaveBeenCalled()
       expect(onViewChange).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('bringIntoView (slice F5-2a)', () => {
+    // B away from the centre, so the map must move to bring it in.
+    const AT_A = { latitude: A.latitude, longitude: A.longitude, zoom: 15 }
+    const INSETS = { top: 90, bottom: 250 }
+
+    /** Where the item is in the container now, as the map projects it. */
+    function containerPoint(map: LeafletMapHandle, item: { latitude: number; longitude: number }, zoom: number) {
+      const center = map.center()
+      if (center === null) throw new Error('no map')
+      const project = (latitude: number, longitude: number) => L.CRS.EPSG3857.latLngToPoint(L.latLng(latitude, longitude), zoom)
+      const delta = project(item.latitude, item.longitude).subtract(project(center.latitude, center.longitude))
+      return { x: 200 + delta.x, y: 200 + delta.y }
+    }
+
+    test('zoom 15: 17; the marker halfway across, in the middle of the strip', async () => {
+      const { handle, onViewChange } = setup([A, B], AT_A)
+
+      handle().bringIntoView('2', INSETS, 17)
+
+      await vi.waitFor(() => expect(onViewChange).toHaveBeenCalled())
+      expect(onViewChange.mock.calls.at(-1)?.[0].zoom).toBe(17)
+      const point = containerPoint(handle(), B, 17)
+      expect(Math.abs(point.x - 200)).toBeLessThan(1)
+      expect(Math.abs(point.y - (90 + (400 - 90 - 250) / 2))).toBeLessThan(1)
+    })
+
+    test('zoom 18: stays 18', async () => {
+      const { handle, onViewChange } = setup([A, B], { ...AT_A, zoom: 18 })
+
+      handle().bringIntoView('1', INSETS, 17)
+
+      await vi.waitFor(() => expect(onViewChange).toHaveBeenCalled())
+      expect(onViewChange.mock.calls.at(-1)?.[0].zoom).toBe(18)
+      const point = containerPoint(handle(), A, 18)
+      expect(Math.abs(point.y - 120)).toBeLessThan(1)
+    })
+
+    test("a stack's key works", async () => {
+      const { handle, onViewChange } = setup([A], AT_A, null, null, [S])
+
+      handle().bringIntoView(S.key, INSETS, 17)
+
+      await vi.waitFor(() => expect(onViewChange).toHaveBeenCalled())
+      const point = containerPoint(handle(), S, 17)
+      expect(Math.abs(point.x - 200)).toBeLessThan(1)
+      expect(Math.abs(point.y - 120)).toBeLessThan(1)
+    })
+
+    test('an unknown key changes nothing', () => {
+      const { handle, onViewChange } = setup([A, B], AT_A)
+
+      handle().bringIntoView('nothing', INSETS, 17)
+
+      expect(onViewChange).not.toHaveBeenCalled()
+      expect(handle().center()).toEqual({ latitude: expect.closeTo(A.latitude, 6), longitude: expect.closeTo(A.longitude, 6) })
     })
   })
 })

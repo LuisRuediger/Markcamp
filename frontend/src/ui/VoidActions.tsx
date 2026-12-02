@@ -2,9 +2,12 @@ import { useState } from 'react'
 import type { CommandOutcome } from '../core/localCommands'
 import { ptBR } from './i18n/pt-BR'
 
-// "Anular" on a history row (decision L5 of slice F3-3a), with a confirmation on the row like
-// "Descartar". Who decides whether the void is possible is checkVoid inside the command, never
-// this component. The caller keys the row by event id, so another event starts unconfirmed.
+// The red trash button on a row of the full history (decision L5 of slice F3-3a; its look,
+// decision AA10 of slice F5-2a), with a confirmation on the row like "Descartar". For the user
+// it deletes the record; inside it is still a void (commands.voidEvent, ADR 0005 rule 1). Who
+// decides whether the void is possible is checkVoid inside the command, never this component.
+// The caller keys the row by event id, so another event starts unconfirmed. The row's own
+// look while confirming comes from styles.css (.history__row:has(.history__confirm)).
 
 interface VoidActionsProps {
   /** Runs commands.voidEvent with the site of the view at the moment of the tap. */
@@ -12,6 +15,25 @@ interface VoidActionsProps {
 }
 
 type Step = 'idle' | 'confirming' | 'voiding'
+
+/** The trash can. Decorative: the button is named "Apagar registro". */
+function TrashIcon() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="#B42318"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
+    </svg>
+  )
+}
 
 function VoidActions({ onVoid }: VoidActionsProps) {
   const [step, setStep] = useState<Step>('idle')
@@ -47,26 +69,46 @@ function VoidActions({ onVoid }: VoidActionsProps) {
       {step === 'idle' ? (
         <button
           type="button"
+          className="history__delete"
+          aria-label={ptBR.sites.voidAction}
           onClick={() => {
             setFailure(null)
             setStep('confirming')
           }}
         >
-          {ptBR.sites.voidAction}
+          <TrashIcon />
         </button>
       ) : (
-        <>
+        <div className="history__confirm">
           {/* Disabled while voiding: a double tap would queue two voids of the same event. */}
-          <button type="button" disabled={step === 'voiding'} onClick={() => void confirm()}>
+          <button
+            type="button"
+            className="history__confirm-delete"
+            disabled={step === 'voiding'}
+            onClick={() => void confirm()}
+          >
             {ptBR.sites.confirmVoid}
           </button>
-          <button type="button" disabled={step === 'voiding'} onClick={() => setStep('idle')}>
+          <button
+            type="button"
+            className="history__confirm-cancel"
+            disabled={step === 'voiding'}
+            onClick={() => setStep('idle')}
+          >
             {ptBR.projects.cancel}
           </button>
-        </>
+        </div>
       )}
-      {failure === 'invalidSequence' && <p role="alert">{ptBR.sites.voidBlocked}</p>}
-      {failure === 'failed' && <p role="alert">{ptBR.projects.changeFailed}</p>}
+      {failure === 'invalidSequence' && (
+        <p role="alert" className="history__alert">
+          {ptBR.sites.voidBlocked}
+        </p>
+      )}
+      {failure === 'failed' && (
+        <p role="alert" className="history__alert">
+          {ptBR.projects.changeFailed}
+        </p>
+      )}
     </>
   )
 }

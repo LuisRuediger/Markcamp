@@ -9,13 +9,16 @@ import StatusMark from './StatusMark'
 
 // One project's bait sites (decision K3 of slice F3-2), the "Lista" of the bottom bar. Reads
 // only the project's merged view; its only writes are local.retry and local.discard. No sync
-// bar: syncing is automatic, and each row says whether it is still waiting to be sent. No
-// "Voltar" and no "Novo ponto": the bottom bar has Projetos and the + (decision R7 of slice F4-1).
+// bar: syncing is automatic, and what is still waiting to be sent shows only in Ajustes
+// (decision AA11 of slice F5-2a). No "Voltar" and no "Novo ponto": the bottom bar has Projetos
+// and the + (decision R7 of slice F4-1). Tapping a site opens the map with its panel open
+// (decision AA5 of slice F5-2a).
 
 interface ProjectScreenProps {
   /** From the local session's per-project cache: the same object while the session lasts. */
   view: Observable<ProjectView>
   local: Pick<LocalSession, 'retry' | 'discard'>
+  /** A site's name: the map, with that site's panel open. */
   onOpenSite: (baitSiteId: string) => void
 }
 

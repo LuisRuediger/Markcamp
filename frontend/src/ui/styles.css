@@ -99,29 +99,6 @@ form > button {
   cursor: pointer;
 }
 
-.record-types {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.history {
-  padding-left: 1.25rem;
-}
-
-.history li {
-  margin-bottom: 0.75rem;
-}
-
-.history button {
-  margin: 0.25rem 0.5rem 0 0;
-}
-
-/* The species picker open on a capture row: the select on its own line, the buttons below. */
-.identify label {
-  margin-top: 0.5rem;
-}
-
 .install-banner {
   margin: 0;
   padding: 0.75rem 1rem;
@@ -760,14 +737,17 @@ main.map-screen {
 
 /* The open site's panel (decisions Y3 and Y10 of slice F4-7): the stack panel's place, over
    the centre button and the scale, leaving Leaflet's attribution visible under it (ADR 0007
-   decision 10). Values from the mockup's "F4-7 · Painel da isca". */
+   decision 10). Values from the mockups "F4-7 · Painel da isca" and "F5-2a · Painel compacto…".
+   Compact, it does not scroll even in its fullest case (4 types, 2 records, or a rejection and
+   2 records, on a 390 × 844 screen): the stack panel's max-height and the scroll are only a
+   safety net. */
 .site-panel {
   position: absolute;
   left: 12px;
   right: 12px;
   bottom: 22px;
   z-index: 1;
-  max-height: min(410px, calc(100% - 140px - env(safe-area-inset-top)));
+  max-height: calc(100% - 140px - env(safe-area-inset-top));
   overflow-y: auto;
   box-sizing: border-box;
   padding: 8px 16px 4px;
@@ -895,8 +875,319 @@ main.map-screen {
   line-height: 1.4;
 }
 
-.site-panel .site-panel__alert-title {
+/* A site rejection, fixed from the panel (decision AA2 of slice F5-2a): RejectionActions' text,
+   the hint, then two buttons side by side. Styled from here: RejectionActions keeps its look on
+   Projetos and the Lista. While a discard is being confirmed, RejectionActions shows three
+   buttons (Tentar de novo, Confirmar descarte, Cancelar): Tentar de novo is hidden then, and the
+   other two take the two looks. */
+/* The button order these rules rely on is guarded by SitePanel.test.tsx ("…: the button order styles.css relies on"). */
+.site-panel__alert--actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 8px;
+  padding: 10px 14px 12px;
+}
+
+.site-panel__alert--actions > p {
+  grid-column: 1 / -1;
+}
+
+.site-panel .site-panel__alert--actions > p:first-child {
   font-weight: 600;
+}
+
+.site-panel__alert--actions > button {
+  min-width: 0;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 8px;
+  border-radius: 14px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.site-panel__alert--actions > button:nth-of-type(1),
+.site-panel__alert--actions:has(> button:nth-of-type(3)) > button:nth-of-type(2) {
+  background: var(--color-surface);
+  border: 1.5px solid var(--color-text);
+  color: var(--color-text);
+}
+
+.site-panel__alert--actions > button:nth-of-type(2),
+.site-panel__alert--actions:has(> button:nth-of-type(3)) > button:nth-of-type(3) {
+  background: transparent;
+  /* The design's border on the alert background; no token has this value. */
+  border: 1.5px solid #E4B9A6;
+  color: var(--color-alert);
+}
+
+.site-panel__alert--actions:has(> button:nth-of-type(3)) > button:nth-of-type(1) {
+  display: none;
+}
+
+/* The full history (decision AA3 of slice F5-2a): the same card, from just under the header
+   card (MapScreen measures it and sets top inline; this top is only until then) to where it
+   is. The title, the status and the rejection stay at the top; only the list scrolls. Values
+   from the mockup "F5-2a · Histórico, opção B: linha do tempo do design". */
+.site-panel--history {
+  top: calc(80px + env(safe-area-inset-top));
+  max-height: none;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.history {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0 -8px;
+  padding: 2px 8px 12px;
+}
+
+.history__row {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  padding: 6px 0 10px;
+}
+
+/* A delete being confirmed on this row. */
+.history__row:has(.history__confirm) {
+  /* The design's light alert background; no token has this value. */
+  background: #FDF0EB;
+  border-radius: 14px;
+  margin: 0 -8px;
+  padding: 8px 8px 10px;
+}
+
+.history__dot {
+  position: relative;
+  flex: none;
+  width: 16px;
+  padding-top: 4px;
+}
+
+/* The status the record leaves the site in, with the status marks' looks, at 16 px. */
+.site-panel .history__dot .status-mark {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  box-sizing: border-box;
+}
+
+.site-panel .history__dot .status-mark--empty {
+  border-width: 2px;
+}
+
+.site-panel .history__dot .status-mark--active {
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px var(--color-active);
+}
+
+.site-panel .history__dot .status-mark--captured {
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px var(--color-honey);
+}
+
+.site-panel .history__dot .status-mark--lost {
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px var(--color-muted);
+}
+
+/* A record that changes no status (inspection, identification). */
+.history__dot-neutral {
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin: 3px;
+  border-radius: 50%;
+  /* The design's grey dot; the same value as --color-border. */
+  background: #C9CEC6;
+}
+
+/* The line down to the next row's dot. */
+.history__line {
+  position: absolute;
+  left: 7px;
+  top: 22px;
+  bottom: -6px;
+  width: 2px;
+  /* The design's line; no token has this value. */
+  background: #E1E5DE;
+}
+
+/* The texts, the trash button to their right (aligned with the title), and under them anything
+   else of the row: the confirmation, an alert, the identify chip and its picker. */
+.history__body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+
+.history__body > * {
+  grid-column: 1 / -1;
+}
+
+.site-panel .history__title {
+  grid-column: 1;
+  grid-row: 1;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.site-panel .history__detail {
+  grid-column: 1;
+  grid-row: 2;
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--color-text-secondary);
+}
+
+.history__body > .history__delete {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  margin: -6px -10px 0 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.history__confirm {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.history__confirm > button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 44px;
+  min-height: 44px;
+  border-radius: 14px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.history__confirm-delete {
+  /* The design's delete red, the trash icon's; no token has this value. */
+  background: #B42318;
+  color: #fff;
+  border: none;
+}
+
+.history__confirm-cancel {
+  background: var(--color-surface);
+  border: 1.5px solid #E4B9A6;
+  color: var(--color-text);
+}
+
+.site-panel .history__alert {
+  margin-top: 6px;
+  font-size: 14px;
+}
+
+/* "Identificar espécie" (slice F5-2a): a honey chip, which stays while its picker is open.
+   justify-self, not align-self: in the row's grid it is the width that must not stretch. */
+.history__body > .identify__chip {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  min-height: 36px;
+  margin-top: 6px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 18px;
+  /* The design's light honey and its dark text; no token has these values. */
+  background: #FCEFC2;
+  color: #5C4500;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.identify {
+  margin-top: 8px;
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: 14px;
+  /* The design's card grey; no token has this value. */
+  background: #F4F5F0;
+}
+
+.identify__field {
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.identify__field select {
+  width: 100%;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 12px;
+  border: 1.5px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.identify__buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.identify__buttons > button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 44px;
+  min-height: 44px;
+  border-radius: 14px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.identify__save {
+  background: var(--color-text);
+  color: #fff;
+  border: none;
+}
+
+.identify__save:disabled {
+  opacity: 0.45;
+}
+
+.identify__cancel {
+  background: var(--color-surface);
+  border: 1.5px solid var(--color-border-subtle);
+  color: var(--color-text);
+}
+
+.site-panel .identify p {
+  font-size: 14px;
 }
 
 /* The New site mode of the map (decision C3-b of slice F5-1). Values from the mockup's "F5-1 ·
@@ -1112,12 +1403,6 @@ main.page {
   cursor: pointer;
 }
 
-/* Room under the name for "aguardando envio", which is the button's sibling (the button is
-   named by the project's name alone) and is drawn over this padding. */
-.project-row__open--noted {
-  padding-bottom: 30px;
-}
-
 .project-row__icon {
   flex: none;
   color: var(--color-text-secondary);
@@ -1127,18 +1412,6 @@ main.page {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-/* 14 px padding + 22 px icon + 12 px gap: under the name. Taps go through to the button. */
-.project-row__note {
-  position: relative;
-  display: block;
-  margin-top: -30px;
-  padding: 0 14px 10px 48px;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-text-secondary);
-  pointer-events: none;
 }
 
 .project-row__rejection {
