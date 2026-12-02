@@ -59,27 +59,49 @@ describe('enable', () => {
     expect(await createBrowserHeading(env).enable()).toBe('needsGesture')
   })
 
-  test("a rejection with another name: 'denied'", async () => {
-    const requestPermission = vi.fn(() => Promise.reject<string>(new DOMException('Something else', 'SecurityError')))
+  // Decision Z4-c of slice F5-1b: any failure to ask is "not asked", never a refusal.
+  test.each([
+    ['SecurityError', new DOMException('Something else', 'SecurityError')],
+    ['TypeError', new TypeError('Illegal invocation')],
+    ['an Error with no name of its own', new Error('unknown host')],
+  ])("a rejection with another name (%s): 'needsGesture'", async (_name, error) => {
+    const requestPermission = vi.fn(() => Promise.reject<string>(error))
     const { env } = fakeWindow({ requestPermission })
 
-    expect(await createBrowserHeading(env).enable()).toBe('denied')
+    expect(await createBrowserHeading(env).enable()).toBe('needsGesture')
   })
 
-  test("a rejection that is not an error object: 'denied'", async () => {
-    const requestPermission = vi.fn(() => Promise.reject<string>('NotAllowedError'))
-    const { env } = fakeWindow({ requestPermission })
+  test.each([['a string', 'NotAllowedError'], ['undefined', undefined], ['null', null]])(
+    "a rejection that is not an error object (%s): 'needsGesture'",
+    async (_name, value) => {
+      const requestPermission = vi.fn(() => Promise.reject<string>(value))
+      const { env } = fakeWindow({ requestPermission })
 
-    expect(await createBrowserHeading(env).enable()).toBe('denied')
-  })
+      expect(await createBrowserHeading(env).enable()).toBe('needsGesture')
+    },
+  )
 
-  test("a synchronous throw, even a NotAllowedError: 'denied'", async () => {
+  test.each([
+    ['a NotAllowedError', new DOMException('thrown', 'NotAllowedError')],
+    ['a TypeError', new TypeError('thrown')],
+  ])("a synchronous throw (%s): 'needsGesture'", async (_name, error) => {
     const requestPermission = vi.fn((): Promise<string> => {
-      throw new DOMException('thrown', 'NotAllowedError')
+      throw error
     })
     const { env } = fakeWindow({ requestPermission })
 
-    expect(await createBrowserHeading(env).enable()).toBe('denied')
+    expect(await createBrowserHeading(env).enable()).toBe('needsGesture')
+  })
+
+  test.each([
+    ['granted', 'granted'],
+    ['denied', 'denied'],
+    ['default', 'denied'],
+  ] as const)("only a resolved answer decides: '%s' gives '%s'", async (answer, expected) => {
+    const requestPermission = vi.fn(() => Promise.resolve<string>(answer))
+    const { env } = fakeWindow({ requestPermission })
+
+    expect(await createBrowserHeading(env).enable()).toBe(expected)
   })
 
   test("no requestPermission (Android, desktop): 'granted'", async () => {

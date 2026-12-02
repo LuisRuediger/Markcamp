@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react'
-import { useState } from 'react'
+import { StrictMode, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { HeadingPermission } from '../../core/ports'
 import { createFakeHeading } from '../fakeHeading'
@@ -74,13 +74,26 @@ async function permissionFor(fake: ReturnType<typeof createFakeHeading>, start: 
   return permission
 }
 
+interface SetupOptions {
+  permission?: PermissionStart
+  tapped?: boolean
+  /** A request is already in flight when the hook mounts, as when App's go asked in the tap. */
+  askedBefore?: boolean
+  /** Mounted inside StrictMode: effects run, are cleaned up and run again. */
+  strict?: boolean
+}
+
 /**
  * The hook over a fake port. `on` and `tapped` live in App; here states the hook's onChange and
  * onTapped drive, as App's do. The permission is 'granted' unless told otherwise.
  */
-async function setup(initialOn = false, { permission: start = 'granted', tapped: initialTapped = false }: { permission?: PermissionStart; tapped?: boolean } = {}) {
+async function setup(
+  initialOn = false,
+  { permission: start = 'granted', tapped: initialTapped = false, askedBefore = false, strict = false }: SetupOptions = {},
+) {
   const fake = createFakeHeading()
   const permission = await permissionFor(fake, start)
+  if (askedBefore) void permission.request()
   const onChange = vi.fn<(on: boolean) => void>()
   const onTapped = vi.fn<() => void>()
   const onNotice = vi.fn<(notice: CompassNotice) => void>()
@@ -108,7 +121,7 @@ async function setup(initialOn = false, { permission: start = 'granted', tapped:
       center,
     })
     return { ...compass, on }
-  })
+  }, strict ? { wrapper: StrictMode } : undefined)
   /** Every true heading the current source delivers to a subscriber, from now on. */
   function deliveries(): number[] {
     const got: number[] = []
@@ -131,6 +144,19 @@ async function setup(initialOn = false, { permission: start = 'granted', tapped:
     deliveries,
     ...hook,
   }
+}
+
+/**
+ * On and 'unknown', with the request of the map opening (Z6 of slice F5-1b) answered
+ * 'needsGesture', as Safari outside a gesture, and enable() cleared: a test of the taps counts
+ * only its own.
+ */
+async function setupNotAsked(options: { tapped?: boolean } = {}) {
+  const rendered = await setup(true, { ...options, permission: 'unknown' })
+  expect(rendered.fake.enable).toHaveBeenCalledOnce()
+  await answer(rendered.fake, 'needsGesture')
+  rendered.fake.enable.mockClear()
+  return rendered
 }
 
 async function answer(fake: ReturnType<typeof createFakeHeading>, permission: HeadingPermission) {
@@ -239,7 +265,7 @@ describe('the compass button: toggle()', () => {
   })
 
   test('on → off while the permission is still unknown: just off, no enable()', async () => {
-    const { fake, result, onChange, onTapped } = await setup(true, { permission: 'unknown' })
+    const { fake, result, onChange, onTapped } = await setupNotAsked()
 
     act(() => result.current.toggle())
 
@@ -257,11 +283,11 @@ describe('on at mount (decision Z2 of slice F5-1)', () => {
     expect(fake.activeCount()).toBe(1)
   })
 
-  test("with 'unknown': no watch, and no enable() until a tap", async () => {
+  test("with 'unknown': enable() once with no tap (Z6 of slice F5-1b), no watch until an answer", async () => {
     const { fake } = await setup(true, { permission: 'unknown' })
 
+    expect(fake.enable).toHaveBeenCalledOnce()
     expect(fake.watch).not.toHaveBeenCalled()
-    expect(fake.enable).not.toHaveBeenCalled()
   })
 
   test("with 'denied': no watch", async () => {
@@ -273,7 +299,7 @@ describe('on at mount (decision Z2 of slice F5-1)', () => {
 
 describe('a tap on the map: askOnTap() (decision Z3 of slice F5-1)', () => {
   test('on and unknown: enable() inside the call', async () => {
-    const { fake, result } = await setup(true, { permission: 'unknown' })
+    const { fake, result } = await setupNotAsked()
 
     result.current.askOnTap()
 
@@ -281,7 +307,7 @@ describe('a tap on the map: askOnTap() (decision Z3 of slice F5-1)', () => {
   })
 
   test("granted: listens, with no notice and no onChange", async () => {
-    const { fake, result, onChange, onNotice } = await setup(true, { permission: 'unknown' })
+    const { fake, result, onChange, onNotice } = await setupNotAsked()
 
     act(() => result.current.askOnTap())
     await answer(fake, 'granted')
@@ -292,7 +318,7 @@ describe('a tap on the map: askOnTap() (decision Z3 of slice F5-1)', () => {
   })
 
   test.each(['denied', 'unsupported'] as const)('%s: onChange(false), no notice', async (permission) => {
-    const { fake, result, onChange, onNotice } = await setup(true, { permission: 'unknown' })
+    const { fake, result, onChange, onNotice } = await setupNotAsked()
 
     act(() => result.current.askOnTap())
     await answer(fake, permission)
@@ -303,7 +329,7 @@ describe('a tap on the map: askOnTap() (decision Z3 of slice F5-1)', () => {
   })
 
   test('needsGesture: nothing; the next askOnTap() asks again', async () => {
-    const { fake, result, onChange, onNotice } = await setup(true, { permission: 'unknown' })
+    const { fake, result, onChange, onNotice } = await setupNotAsked()
 
     act(() => result.current.askOnTap())
     await answer(fake, 'needsGesture')
@@ -333,13 +359,80 @@ describe('a tap on the map: askOnTap() (decision Z3 of slice F5-1)', () => {
   })
 
   test('the denial lands after unmount: still onChange(false) (on/off is App\'s)', async () => {
-    const { fake, result, onChange, unmount } = await setup(true, { permission: 'unknown' })
+    const { fake, result, onChange, unmount } = await setupNotAsked()
 
     act(() => result.current.askOnTap())
     unmount()
     await answer(fake, 'denied')
 
     expect(onChange).toHaveBeenCalledExactlyOnceWith(false)
+  })
+})
+
+describe('the map opening asks (decision Z6 of slice F5-1b)', () => {
+  test("on and 'unknown': enable() once at mount, with no tap; granted: listens, no notice, no onChange", async () => {
+    const { fake, onChange, onNotice } = await setup(true, { permission: 'unknown' })
+    expect(fake.enable).toHaveBeenCalledOnce()
+
+    await answer(fake, 'granted')
+
+    expect(fake.activeCount()).toBe(1)
+    expect(onNotice).not.toHaveBeenCalled()
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  test.each(['denied', 'unsupported'] as const)('%s: onChange(false), no notice, no watch', async (permission) => {
+    const { fake, onChange, onNotice, result } = await setup(true, { permission: 'unknown' })
+
+    await answer(fake, permission)
+
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(false)
+    expect(result.current.on).toBe(false)
+    expect(onNotice).not.toHaveBeenCalled()
+    expect(fake.watch).not.toHaveBeenCalled()
+  })
+
+  test("needsGesture: nothing changes; a later askOnTap() calls enable() again", async () => {
+    const { fake, onChange, onNotice, permission, result } = await setup(true, { permission: 'unknown' })
+
+    await answer(fake, 'needsGesture')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onNotice).not.toHaveBeenCalled()
+    expect(fake.watch).not.toHaveBeenCalled()
+    expect(permission.getSnapshot()).toBe('unknown')
+    expect(result.current.on).toBe(true)
+
+    act(() => result.current.askOnTap())
+    expect(fake.enable).toHaveBeenCalledTimes(2)
+  })
+
+  test("off at mount: no enable()", async () => {
+    const { fake } = await setup(false, { permission: 'unknown' })
+
+    expect(fake.enable).not.toHaveBeenCalled()
+  })
+
+  test.each(['granted', 'denied'] as const)("'%s' at mount: no enable()", async (permission) => {
+    const { fake } = await setup(true, { permission })
+
+    expect(fake.enable).not.toHaveBeenCalled()
+  })
+
+  test("a request already in flight at mount (App's go asked in the tap): no second enable(), and its answer is its caller's", async () => {
+    const { fake, onChange } = await setup(true, { permission: 'unknown', askedBefore: true })
+
+    expect(fake.enable).toHaveBeenCalledOnce()
+    await answer(fake, 'denied')
+    // go turns it off in App; the hook, which got null, does nothing.
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  test('mounted in StrictMode: one enable(); granted: one watch', async () => {
+    const { fake } = await setup(true, { permission: 'unknown', strict: true })
+
+    expect(fake.enable).toHaveBeenCalledOnce()
+    await answer(fake, 'granted')
+    expect(fake.activeCount()).toBe(1)
   })
 })
 

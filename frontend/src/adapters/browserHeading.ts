@@ -19,11 +19,6 @@ function asksForPermission(eventClass: object): eventClass is PermissionRequesti
   return 'requestPermission' in eventClass && typeof eventClass.requestPermission === 'function'
 }
 
-/** A DOMException (or any error object) named NotAllowedError: Safari's "not inside a gesture". */
-function isNotAllowed(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'NotAllowedError'
-}
-
 /**
  * The device's compass behind the core port (decision W9 of slice F4-5), from Safari's
  * webkitCompassHeading: degrees clockwise from magnetic north, of the device's top edge
@@ -43,15 +38,17 @@ export function createBrowserHeading(env: HeadingEnvironment): HeadingPort {
       try {
         request = eventClass.requestPermission()
       } catch {
-        return Promise.resolve<HeadingPermission>('denied')
+        return Promise.resolve<HeadingPermission>('needsGesture')
       }
-      // Safari rejects with a NotAllowedError when called outside a gesture (decision Z4-b of
-      // slice F5-1): nothing was decided, and the next tap may ask again. Any other rejection,
-      // like the synchronous throw above, is a refusal. Which events Safari counts as a
-      // gesture, and that this is the error it gives, are not yet checked on an iPhone.
+      // Only the user's answer resolves the promise (decision Z4-c of slice F5-1b, replacing
+      // Z4-b). A rejection, whatever the error, or the synchronous throw above means no prompt
+      // was shown: nothing was decided, and a later attempt (a tap) may ask. Safari's documented
+      // rejection outside a gesture is a NotAllowedError; other engines' errors (Chrome on iOS
+      // runs in another host than Safari's installed app) are not known, so none of them may
+      // turn the compass off for the run.
       return request.then(
         (answer): HeadingPermission => (answer === 'granted' ? 'granted' : 'denied'),
-        (error: unknown): HeadingPermission => (isNotAllowed(error) ? 'needsGesture' : 'denied'),
+        (): HeadingPermission => 'needsGesture',
       )
     },
 

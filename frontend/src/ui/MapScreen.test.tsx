@@ -427,6 +427,20 @@ describe('the compass (slices F4-5 and F5-1)', () => {
     return rendered
   }
 
+  /**
+   * On and 'unknown', with the request of the map opening (decision Z6 of slice F5-1b) answered
+   * 'needsGesture', as Safari outside a gesture, and enable() cleared: the taps ask from here.
+   */
+  async function shownNotAsked() {
+    const rendered = await shown(true)
+    expect(rendered.heading.enable).toHaveBeenCalledOnce()
+    await act(async () => {
+      rendered.heading.answer('needsGesture')
+    })
+    rendered.heading.enable.mockClear()
+    return rendered
+  }
+
   const compassButton = () => screen.getByRole('button', { name: ptBR.map.compass })
   const lastProps = () => leafletMap.mock.calls.at(-1)?.[0]
   const notice = () => screen.queryByRole('status')
@@ -474,13 +488,13 @@ describe('the compass (slices F4-5 and F5-1)', () => {
     }
   }
 
-  test('on, as App starts it: pressed, the rose N up; no enable() and no listening before a tap', async () => {
+  test('on, as App starts it: pressed, the rose N up; enable() once with no tap (Z6 of slice F5-1b), no listening before an answer', async () => {
     const rendered = await shown(true)
 
     expect(compassButton().getAttribute('aria-label')).toBe('Bússola')
     expect(pressed()).toBe('true')
     expect(rose().getAttribute('transform')).toBeNull()
-    expect(rendered.heading.enable).not.toHaveBeenCalled()
+    expect(rendered.heading.enable).toHaveBeenCalledOnce()
     expect(rendered.heading.watch).not.toHaveBeenCalled()
   })
 
@@ -489,7 +503,7 @@ describe('the compass (slices F4-5 and F5-1)', () => {
       ['touchend', (element: HTMLElement) => fireEvent.touchEnd(element)],
       ['click', (element: HTMLElement) => fireEvent.click(element)],
     ])('a %s on the map, on and unknown: enable() inside it; granted: listening, no notice', async (_name, tap) => {
-      const rendered = await shown(true)
+      const rendered = await shownNotAsked()
 
       tap(screen.getByTestId('map'))
       expect(rendered.heading.enable).toHaveBeenCalledOnce()
@@ -503,7 +517,7 @@ describe('the compass (slices F4-5 and F5-1)', () => {
     })
 
     test('a tap is touchend then click: one enable() while the first is pending', async () => {
-      const rendered = await shown(true)
+      const rendered = await shownNotAsked()
 
       fireEvent.touchEnd(screen.getByTestId('map'))
       fireEvent.click(screen.getByTestId('map'))
@@ -512,7 +526,7 @@ describe('the compass (slices F4-5 and F5-1)', () => {
     })
 
     test("'needsGesture' (Safari, not a gesture): nothing; the next tap asks again", async () => {
-      const rendered = await shown(true)
+      const rendered = await shownNotAsked()
 
       fireEvent.touchEnd(screen.getByTestId('map'))
       await act(async () => {
@@ -526,7 +540,7 @@ describe('the compass (slices F4-5 and F5-1)', () => {
     })
 
     test("'denied': off, with no notice; later taps do not ask again", async () => {
-      const rendered = await shown(true)
+      const rendered = await shownNotAsked()
 
       fireEvent.click(screen.getByTestId('map'))
       await act(async () => {
@@ -541,7 +555,7 @@ describe('the compass (slices F4-5 and F5-1)', () => {
     })
 
     test('a tap on the compass button does not ask from the map: on and unknown, it only turns off', async () => {
-      const rendered = await shown(true)
+      const rendered = await shownNotAsked()
 
       // On the rose inside the button too: a finger's tap is touchend, then click.
       fireEvent.touchEnd(rose())
@@ -561,7 +575,7 @@ describe('the compass (slices F4-5 and F5-1)', () => {
     })
 
     test('turned on by itself (no tap on the button), no heading for 3 s: off, silently (Z5)', async () => {
-      const rendered = await shown(true)
+      const rendered = await shownNotAsked()
       fireEvent.click(screen.getByTestId('map'))
       await act(async () => {
         rendered.heading.answer('granted')
@@ -671,7 +685,7 @@ describe('the compass (slices F4-5 and F5-1)', () => {
 
   test('landscape while on, the button never tapped (Z5): the rose fades and the cone goes, with no notice', async () => {
     const turn = stubOrientation()
-    const rendered = await shown(true)
+    const rendered = await shownNotAsked()
     fireEvent.click(screen.getByTestId('map'))
     await act(async () => {
       rendered.heading.answer('granted')

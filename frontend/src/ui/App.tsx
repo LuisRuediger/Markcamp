@@ -31,7 +31,8 @@ interface AppProps {
   geolocation: GeolocationPort
   /**
    * The compass, listened to by the Map screen only. Its permission is asked in the tap that
-   * opens the map, or on the first tap on it (decision Z3 of slice F5-1).
+   * opens the map, or on the first tap on it (decision Z3 of slice F5-1), or when the map opens
+   * with no tap (Z6 of slice F5-1b).
    */
   heading: HeadingPort
   /** Thunderforest API key (decision R3 of slice F4-1), passed down to the map only. */
@@ -215,6 +216,8 @@ function Ready({
     // Z3 (i): the tap that opens the map asks for the compass, inside the tap, before any
     // await. Called after an await (Record's Salvar), Safari answers "outside a gesture" and
     // nothing changes: the first tap on the map asks then. A refusal turns it off, silently.
+    // The map's mount also asks (Z6 of slice F5-1b) and finds this request in flight, so there
+    // is still one enable() per tap.
     if (next.kind === 'map' && compassOn && compassPermission.getSnapshot() === 'unknown') {
       const answer = compassPermission.request()
       if (answer !== null) {

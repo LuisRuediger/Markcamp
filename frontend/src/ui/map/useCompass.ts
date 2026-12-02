@@ -5,10 +5,11 @@ import type { CompassPermission } from './compassPermission'
 
 // The compass of the map (decisions W4 to W11 of slice F4-5, Z2 to Z5 of slice F5-1). On/off
 // belongs to App (memory only, like the saved map view), and starts on (Z2). This hook asks
-// for the permission on a tap, the compass button's or the first ones on the map (Z3), and
-// listens only while on, the permission is granted, the map is mounted, the page is visible
-// and the screen is in portrait. Its notices come only after a tap on the compass button in
-// this run (Z5): turning on by itself is silent.
+// for the permission once when the map opens, with no tap (Z6 of slice F5-1b): iOS may refuse
+// a request outside a gesture, so the taps stay as the fallback, the compass button's or the
+// first ones on the map (Z3). It listens only while on, the permission is granted, the map is
+// mounted, the page is visible and the screen is in portrait. Its notices come only after a
+// tap on the compass button in this run (Z5): turning on by itself is silent.
 //
 // The heading never goes through React state: deviceorientation fires tens of times a second.
 // It goes to subscribers (the cone), at most once per animation frame and only when it moved
@@ -63,6 +64,34 @@ export interface Compass {
 
 const LANDSCAPE_QUERY = '(orientation: landscape)'
 
+/** What asking reads, always this render's values: the hook's `latest` ref. */
+interface AskingRef {
+  readonly current: {
+    readonly on: boolean
+    readonly permission: CompassPermission
+    readonly onChange: (on: boolean) => void
+  }
+}
+
+/**
+ * The one way this hook asks without the compass button: a tap on the map (Z3 (ii)) or the map
+ * opening (Z6). Only while on and the permission is still unknown. A refusal turns the compass
+ * off with no notice (Z5: the user did not tap the compass); "outside a gesture" leaves it for
+ * the next tap; null from request(): one is in flight (the tap that opened the map, or the
+ * other mount of StrictMode), and its own caller handles the answer.
+ */
+function askIfUnknown(latest: AskingRef) {
+  const { on, permission } = latest.current
+  if (!on || permission.getSnapshot() !== 'unknown') return
+  const answer = permission.request()
+  if (answer === null) return
+  void answer.then((result) => {
+    // Not only while mounted: on/off is App's, and "Não permitir" turns it off for the run
+    // even if the map closed meanwhile.
+    if (result === 'denied' || result === 'unsupported') latest.current.onChange(false)
+  })
+}
+
 /** null where there is no matchMedia (jsdom): portrait. */
 function landscapeQuery(): MediaQueryList | null {
   return typeof window.matchMedia === 'function' ? window.matchMedia(LANDSCAPE_QUERY) : null
@@ -86,11 +115,18 @@ export function useCompass({
   const mounted = useRef(true)
   // The latest callbacks, for code that runs later (the timer, an answer, a listening start).
   // Updated in the first effect, so the effects below always read this render's values.
-  const latest = useRef({ onChange, onNotice, declinationAt, center, tapped })
+  const latest = useRef({ on, permission, onChange, onNotice, declinationAt, center, tapped })
 
   useEffect(() => {
-    latest.current = { onChange, onNotice, declinationAt, center, tapped }
+    latest.current = { on, permission, onChange, onNotice, declinationAt, center, tapped }
   })
+
+  // Z6: the map opening asks once, with no tap; on the device where the first version of the
+  // app did this, iOS showed the prompt. Only on mount, not on every render: a remount asks
+  // again only while the permission is still unknown.
+  useEffect(() => {
+    askIfUnknown(latest)
+  }, [])
 
   useEffect(() => {
     mounted.current = true
@@ -215,14 +251,7 @@ export function useCompass({
   }
 
   function askOnTap() {
-    if (!on || permission.getSnapshot() !== 'unknown') return
-    const answer = permission.request()
-    if (answer === null) return
-    void answer.then((result) => {
-      // Not only while mounted: on/off is App's, and "Não permitir" turns it off for the run
-      // even if the map closed meanwhile. No notice: the user did not tap the compass.
-      if (result === 'denied' || result === 'unsupported') latest.current.onChange(false)
-    })
+    askIfUnknown(latest)
   }
 
   return { toggle, askOnTap, landscape, source }

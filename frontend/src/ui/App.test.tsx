@@ -667,7 +667,11 @@ describe('navigation', () => {
     const compass = () => screen.getByRole('button', { name: ptBR.map.compass })
     const pressed = () => compass().getAttribute('aria-pressed')
 
-    /** Answers the pending enable() (the one asked when the map opened). */
+    /**
+     * Answers the pending enable(): the one asked in the tap that opened the map (Z3 (i)), or by
+     * the map opening with no tap (Z6 of slice F5-1b), whichever came first: the other finds it
+     * in flight.
+     */
     async function answer(heading: ReturnType<typeof createFakeHeading>, permission: HeadingPermission) {
       await act(async () => {
         heading.answer(permission)
@@ -750,6 +754,41 @@ describe('navigation', () => {
       expect(pressed()).toBe('false')
       expect(heading.enable).toHaveBeenCalledOnce()
       expect(heading.watch).not.toHaveBeenCalled()
+    })
+
+    test('a session that opens straight on the map asks with no event fired (Z6 of slice F5-1b); granted: listening', async () => {
+      const { heading } = renderReadyOver(await populatedStore(PROJECT_ID))
+
+      await screen.findByText('Apiário · 2 iscas')
+      expect(heading.enable).toHaveBeenCalledOnce()
+      await answer(heading, 'granted')
+
+      expect(pressed()).toBe('true')
+      expect(heading.activeCount()).toBe(1)
+      expect(screen.queryByRole('status')).toBeNull()
+    })
+
+    test("opened straight on the map, then Lista: the bar's Mapa asks inside the click, once in total (the map's mount finds it in flight)", async () => {
+      const { heading } = renderReadyOver(await populatedStore(PROJECT_ID))
+      await screen.findByText('Apiário · 2 iscas')
+      // Safari: not a gesture. Still unknown.
+      await answer(heading, 'needsGesture')
+      click(ptBR.nav.list)
+      await screen.findByText('Isca 2')
+      // Whether the Lista was still on screen at each call: true inside go, false at the mount.
+      const fromTheList: boolean[] = []
+      const enable = heading.enable.getMockImplementation()
+      if (enable === undefined) throw new Error('no enable')
+      heading.enable.mockImplementation(() => {
+        fromTheList.push(listHeading() !== null)
+        return enable()
+      })
+
+      click(ptBR.nav.map)
+      await screen.findByText('Apiário · 2 iscas')
+
+      expect(fromTheList).toEqual([true])
+      expect(heading.enable).toHaveBeenCalledTimes(2)
     })
 
     test('on in the map, to Lista and back to Mapa: still on, listening again, no second enable()', async () => {

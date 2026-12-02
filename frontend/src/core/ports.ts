@@ -100,14 +100,19 @@ export interface GeolocationPort {
 
 /**
  * granted: listening may start. denied: the user refused (iOS keeps the answer for the page's
- * life). unsupported: no compass API on this device. needsGesture: asked outside a user
- * gesture; nothing was decided, ask again inside a tap (decision Z4-b of slice F5-1).
+ * life). unsupported: no compass API on this device. needsGesture: the browser did not ask:
+ * outside a gesture, or any other failure to show the prompt; nothing was decided, ask again
+ * inside a tap (decision Z4-c of slice F5-1b).
  */
 export type HeadingPermission = 'granted' | 'denied' | 'unsupported' | 'needsGesture'
 
 /** The device's compass (decision W9 of slice F4-5). */
 export interface HeadingPort {
-  /** Must be called inside a tap; on iOS it asks for permission synchronously, before any await. */
+  /**
+   * Asks for permission synchronously, before any await. On iOS, only a call inside a tap is
+   * sure to show the prompt; outside one it may resolve 'needsGesture'. The map's opening calls
+   * it with no tap anyway (decision Z6 of slice F5-1b).
+   */
   enable(): Promise<HeadingPermission>
   /**
    * Magnetic heading of the device's top edge, degrees clockwise from magnetic north, in [0, 360).
