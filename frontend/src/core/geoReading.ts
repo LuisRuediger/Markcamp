@@ -1,7 +1,7 @@
 import type { GeoReading } from './ports'
 
-// What the New site screen does with GPS readings (decision J3 of slice F3). The adapter
-// passes readings through as the device reports them; deciding which ones count is here.
+// Which GPS readings count (decision J3 of slice F3): the map's position uses only usable
+// ones. The adapter passes readings through as the device reports them; deciding is here.
 
 /**
  * Finite coordinates within range and a finite accuracy > 0 (the server refuses accuracy <= 0:
@@ -18,11 +18,4 @@ export function isUsableReading(reading: GeoReading): boolean {
     Number.isFinite(accuracyM) &&
     accuracyM > 0
   )
-}
-
-/** The reading with the smaller accuracyM; ties keep `best`. Unusable `next` → `best` unchanged. */
-export function betterReading(best: GeoReading | null, next: GeoReading): GeoReading | null {
-  if (!isUsableReading(next)) return best
-  if (best === null || next.accuracyM < best.accuracyM) return next
-  return best
 }

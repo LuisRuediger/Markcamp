@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { HeadingPermission } from '../../core/ports'
 import { createFakeHeading } from '../fakeHeading'
+import { createCompassPermission } from './compassPermission'
 import { useCompass, type CompassNotice } from './useCompass'
 
 // Fake timers fake requestAnimationFrame too (jsdom has it): advanceTimersToNextFrame runs the
@@ -56,22 +57,51 @@ function stubOrientation(startLandscape: boolean) {
   }
 }
 
-function setup(initialOn = false) {
+type PermissionStart = 'unknown' | 'granted' | 'denied'
+
+/**
+ * The run's permission (one per run, slice F5-1), already answered when asked: the real module
+ * over the same fake port, its enable() calls cleared so a test counts only its own.
+ */
+async function permissionFor(fake: ReturnType<typeof createFakeHeading>, start: PermissionStart) {
+  const permission = createCompassPermission(fake.port)
+  if (start !== 'unknown') {
+    const pending = permission.request()
+    fake.answer(start)
+    await pending
+    fake.enable.mockClear()
+  }
+  return permission
+}
+
+/**
+ * The hook over a fake port. `on` and `tapped` live in App; here states the hook's onChange and
+ * onTapped drive, as App's do. The permission is 'granted' unless told otherwise.
+ */
+async function setup(initialOn = false, { permission: start = 'granted', tapped: initialTapped = false }: { permission?: PermissionStart; tapped?: boolean } = {}) {
   const fake = createFakeHeading()
+  const permission = await permissionFor(fake, start)
   const onChange = vi.fn<(on: boolean) => void>()
+  const onTapped = vi.fn<() => void>()
   const onNotice = vi.fn<(notice: CompassNotice) => void>()
   const declinationAt = vi.fn<(latitude: number, longitude: number) => number>(() => DECLINATION)
   let middle: { latitude: number; longitude: number } | null = BLUMENAU
   const center = vi.fn(() => middle)
   const hook = renderHook(() => {
-    // on/off lives in App; here a state the hook's onChange drives, as App's does.
     const [on, setOn] = useState(initialOn)
+    const [tapped, setTapped] = useState(initialTapped)
     const compass = useCompass({
       heading: fake.port,
+      permission,
       on,
       onChange: (next) => {
         onChange(next)
         setOn(next)
+      },
+      tapped,
+      onTapped: () => {
+        onTapped()
+        setTapped(true)
       },
       onNotice,
       declinationAt,
@@ -89,7 +119,9 @@ function setup(initialOn = false) {
   }
   return {
     fake,
+    permission,
     onChange,
+    onTapped,
     onNotice,
     declinationAt,
     center,
@@ -116,23 +148,25 @@ function emitAndFrame(fake: ReturnType<typeof createFakeHeading>, magneticDeg: n
 }
 
 /** On and listening, with one heading (244 magnetic, 228 true) already delivered. */
-function delivering() {
-  const rendered = setup(true)
+async function delivering(options: { tapped?: boolean } = {}) {
+  const rendered = await setup(true, options)
   emitAndFrame(rendered.fake, 244)
   return rendered
 }
 
-describe('turning it on', () => {
-  test('enable() is called synchronously inside toggle()', () => {
-    const { fake, result } = setup()
+describe('the compass button: toggle()', () => {
+  test('enable() is called synchronously inside toggle(), and onTapped first', async () => {
+    const { fake, result, onTapped } = await setup(false, { permission: 'unknown' })
 
-    result.current.toggle()
+    act(() => result.current.toggle())
 
     expect(fake.enable).toHaveBeenCalledOnce()
+    expect(onTapped).toHaveBeenCalledOnce()
+    expect(onTapped.mock.invocationCallOrder[0]).toBeLessThan(fake.enable.mock.invocationCallOrder[0] ?? 0)
   })
 
-  test("granted: onChange(true), then a watch", async () => {
-    const { fake, result, onChange, onNotice } = setup()
+  test("granted: onChange(true), then a watch, no notice", async () => {
+    const { fake, result, onChange, onNotice } = await setup(false, { permission: 'unknown' })
 
     act(() => result.current.toggle())
     expect(fake.watch).not.toHaveBeenCalled()
@@ -147,7 +181,7 @@ describe('turning it on', () => {
     ['denied', 'compassDenied'],
     ['unsupported', 'compassMissing'],
   ] as const)('%s: stays off, notice %s', async (permission, notice) => {
-    const { fake, result, onChange, onNotice } = setup()
+    const { fake, result, onChange, onNotice } = await setup(false, { permission: 'unknown' })
 
     act(() => result.current.toggle())
     await answer(fake, permission)
@@ -157,8 +191,21 @@ describe('turning it on', () => {
     expect(fake.watch).not.toHaveBeenCalled()
   })
 
+  test("needsGesture: nothing; the next toggle asks again", async () => {
+    const { fake, result, onChange, onNotice, permission } = await setup(false, { permission: 'unknown' })
+
+    act(() => result.current.toggle())
+    await answer(fake, 'needsGesture')
+
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onNotice).not.toHaveBeenCalled()
+    expect(permission.getSnapshot()).toBe('unknown')
+    act(() => result.current.toggle())
+    expect(fake.enable).toHaveBeenCalledTimes(2)
+  })
+
   test('a second toggle while enable() is pending does nothing', async () => {
-    const { fake, result, onChange } = setup()
+    const { fake, result, onChange } = await setup(false, { permission: 'unknown' })
 
     act(() => result.current.toggle())
     act(() => result.current.toggle())
@@ -169,7 +216,7 @@ describe('turning it on', () => {
   })
 
   test('an answer after unmount does nothing', async () => {
-    const { fake, result, onChange, onNotice, unmount } = setup()
+    const { fake, result, onChange, onNotice, unmount } = await setup(false, { permission: 'unknown' })
 
     act(() => result.current.toggle())
     unmount()
@@ -180,15 +227,8 @@ describe('turning it on', () => {
     expect(fake.watch).not.toHaveBeenCalled()
   })
 
-  test('on at mount: listens without enable()', () => {
-    const { fake } = setup(true)
-
-    expect(fake.enable).not.toHaveBeenCalled()
-    expect(fake.activeCount()).toBe(1)
-  })
-
   test('enable() again on every off → on', async () => {
-    const { fake, result } = setup()
+    const { fake, result } = await setup(false, { permission: 'unknown' })
 
     act(() => result.current.toggle())
     await answer(fake, 'granted')
@@ -197,19 +237,123 @@ describe('turning it on', () => {
 
     expect(fake.enable).toHaveBeenCalledTimes(2)
   })
+
+  test('on → off while the permission is still unknown: just off, no enable()', async () => {
+    const { fake, result, onChange, onTapped } = await setup(true, { permission: 'unknown' })
+
+    act(() => result.current.toggle())
+
+    expect(onTapped).toHaveBeenCalledOnce()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(false)
+    expect(fake.enable).not.toHaveBeenCalled()
+  })
+})
+
+describe('on at mount (decision Z2 of slice F5-1)', () => {
+  test("with 'granted': listens without enable()", async () => {
+    const { fake } = await setup(true)
+
+    expect(fake.enable).not.toHaveBeenCalled()
+    expect(fake.activeCount()).toBe(1)
+  })
+
+  test("with 'unknown': no watch, and no enable() until a tap", async () => {
+    const { fake } = await setup(true, { permission: 'unknown' })
+
+    expect(fake.watch).not.toHaveBeenCalled()
+    expect(fake.enable).not.toHaveBeenCalled()
+  })
+
+  test("with 'denied': no watch", async () => {
+    const { fake } = await setup(true, { permission: 'denied' })
+
+    expect(fake.watch).not.toHaveBeenCalled()
+  })
+})
+
+describe('a tap on the map: askOnTap() (decision Z3 of slice F5-1)', () => {
+  test('on and unknown: enable() inside the call', async () => {
+    const { fake, result } = await setup(true, { permission: 'unknown' })
+
+    result.current.askOnTap()
+
+    expect(fake.enable).toHaveBeenCalledOnce()
+  })
+
+  test("granted: listens, with no notice and no onChange", async () => {
+    const { fake, result, onChange, onNotice } = await setup(true, { permission: 'unknown' })
+
+    act(() => result.current.askOnTap())
+    await answer(fake, 'granted')
+
+    expect(fake.activeCount()).toBe(1)
+    expect(onNotice).not.toHaveBeenCalled()
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  test.each(['denied', 'unsupported'] as const)('%s: onChange(false), no notice', async (permission) => {
+    const { fake, result, onChange, onNotice } = await setup(true, { permission: 'unknown' })
+
+    act(() => result.current.askOnTap())
+    await answer(fake, permission)
+
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(false)
+    expect(onNotice).not.toHaveBeenCalled()
+    expect(fake.watch).not.toHaveBeenCalled()
+  })
+
+  test('needsGesture: nothing; the next askOnTap() asks again', async () => {
+    const { fake, result, onChange, onNotice } = await setup(true, { permission: 'unknown' })
+
+    act(() => result.current.askOnTap())
+    await answer(fake, 'needsGesture')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onNotice).not.toHaveBeenCalled()
+    expect(fake.watch).not.toHaveBeenCalled()
+
+    act(() => result.current.askOnTap())
+    expect(fake.enable).toHaveBeenCalledTimes(2)
+  })
+
+  test('off: nothing', async () => {
+    const { fake, result } = await setup(false, { permission: 'unknown' })
+
+    result.current.askOnTap()
+
+    expect(fake.enable).not.toHaveBeenCalled()
+  })
+
+  test.each(['granted', 'denied'] as const)("after a real answer (%s), still on: no enable()", async (permission) => {
+    const { fake, result } = await setup(true, { permission })
+
+    act(() => result.current.askOnTap())
+    act(() => result.current.askOnTap())
+
+    expect(fake.enable).not.toHaveBeenCalled()
+  })
+
+  test('the denial lands after unmount: still onChange(false) (on/off is App\'s)', async () => {
+    const { fake, result, onChange, unmount } = await setup(true, { permission: 'unknown' })
+
+    act(() => result.current.askOnTap())
+    unmount()
+    await answer(fake, 'denied')
+
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(false)
+  })
 })
 
 describe('delivering the heading', () => {
-  test('no source before the first delivery', () => {
-    const { fake, result } = setup(true)
+  test('no source before the first delivery', async () => {
+    const { fake, result } = await setup(true)
 
     act(() => fake.emit(244))
 
     expect(result.current.source).toBeNull()
   })
 
-  test('244 magnetic: the source delivers 228 after a frame', () => {
-    const { fake, result } = setup(true)
+  test('244 magnetic: the source delivers 228 after a frame', async () => {
+    const { fake, result } = await setup(true)
 
     act(() => fake.emit(244))
     expect(result.current.source).toBeNull()
@@ -218,8 +362,8 @@ describe('delivering the heading', () => {
     expect(result.current.source?.current()).toBeCloseTo(228, 9)
   })
 
-  test('two emits in one frame: one delivery, the last', () => {
-    const { fake, deliveries } = delivering()
+  test('two emits in one frame: one delivery, the last', async () => {
+    const { fake, deliveries } = await delivering()
     const got = deliveries()
 
     act(() => {
@@ -231,8 +375,8 @@ describe('delivering the heading', () => {
     expect(got).toEqual([104])
   })
 
-  test('a move under 1° is not delivered; 1° or more from the last delivered is', () => {
-    const { fake, deliveries, result } = delivering()
+  test('a move under 1° is not delivered; 1° or more from the last delivered is', async () => {
+    const { fake, deliveries, result } = await delivering()
     const got = deliveries()
 
     // 228.6 true: 0.6° from 228.
@@ -246,8 +390,8 @@ describe('delivering the heading', () => {
     expect(got[0]).toBeCloseTo(229.5, 9)
   })
 
-  test('the threshold goes the short way round 0°', () => {
-    const { fake, deliveries } = setup(true)
+  test('the threshold goes the short way round 0°', async () => {
+    const { fake, deliveries } = await setup(true)
     emitAndFrame(fake, 16) // 0 true
     const got = deliveries()
 
@@ -258,7 +402,7 @@ describe('delivering the heading', () => {
   })
 
   test('declinationAt gets the centre at the moment listening starts', async () => {
-    const { fake, declinationAt, moveCenter, result } = setup()
+    const { fake, declinationAt, moveCenter, result } = await setup(false, { permission: 'unknown' })
     moveCenter({ latitude: -20, longitude: -40 })
 
     act(() => result.current.toggle())
@@ -269,8 +413,8 @@ describe('delivering the heading', () => {
     expect(declinationAt).toHaveBeenCalledExactlyOnceWith(-21, -41)
   })
 
-  test('a new listening period computes the declination again, at the new centre', () => {
-    const { declinationAt, moveCenter } = setup(true)
+  test('a new listening period computes the declination again, at the new centre', async () => {
+    const { declinationAt, moveCenter } = await setup(true)
     expect(declinationAt).toHaveBeenCalledExactlyOnceWith(BLUMENAU.latitude, BLUMENAU.longitude)
     moveCenter({ latitude: -3, longitude: -60 })
 
@@ -283,14 +427,18 @@ describe('delivering the heading', () => {
     ])
   })
 
-  test('no centre yet: does not listen (never with a declination of 0)', () => {
+  test('no centre yet: does not listen (never with a declination of 0)', async () => {
     const fake = createFakeHeading()
+    const permission = await permissionFor(fake, 'granted')
     const declinationAt = vi.fn(() => DECLINATION)
     renderHook(() =>
       useCompass({
         heading: fake.port,
+        permission,
         on: true,
         onChange: () => {},
+        tapped: false,
+        onTapped: () => {},
         onNotice: () => {},
         declinationAt,
         center: () => null,
@@ -303,8 +451,8 @@ describe('delivering the heading', () => {
 })
 
 describe('no compass (3 s)', () => {
-  test('3 s without a heading: compassMissing and off', () => {
-    const { fake, onChange, onNotice, result } = setup(true)
+  test('3 s without a heading, after a tap on the button in this run: compassMissing and off', async () => {
+    const { fake, onChange, onNotice, result } = await setup(true, { tapped: true })
 
     act(() => vi.advanceTimersByTime(2999))
     expect(onNotice).not.toHaveBeenCalled()
@@ -316,8 +464,19 @@ describe('no compass (3 s)', () => {
     expect(fake.activeCount()).toBe(0)
   })
 
-  test('a heading before 3 s cancels it', () => {
-    const { fake, onNotice, onChange } = setup(true)
+  test('3 s without a heading, the button never tapped (decision Z5): off, with no notice', async () => {
+    const { fake, onChange, onNotice, result } = await setup(true)
+
+    act(() => vi.advanceTimersByTime(3000))
+
+    expect(onNotice).not.toHaveBeenCalled()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(false)
+    expect(result.current.on).toBe(false)
+    expect(fake.activeCount()).toBe(0)
+  })
+
+  test('a heading before 3 s cancels it', async () => {
+    const { fake, onNotice, onChange } = await setup(true, { tapped: true })
 
     act(() => vi.advanceTimersByTime(2000))
     act(() => fake.emit(244))
@@ -330,8 +489,8 @@ describe('no compass (3 s)', () => {
 })
 
 describe('page visibility', () => {
-  test('hidden: stops, the source goes, no timer runs out', () => {
-    const { fake, result, onNotice } = delivering()
+  test('hidden: stops, the source goes, no timer runs out', async () => {
+    const { fake, result, onNotice } = await delivering({ tapped: true })
 
     setVisibility('hidden')
 
@@ -342,9 +501,9 @@ describe('page visibility', () => {
     expect(result.current.on).toBe(true)
   })
 
-  test('hidden at mount: listens only when visible', () => {
+  test('hidden at mount: listens only when visible', async () => {
     visibility = 'hidden'
-    const { fake } = setup(true)
+    const { fake } = await setup(true)
     expect(fake.watch).not.toHaveBeenCalled()
 
     setVisibility('visible')
@@ -352,8 +511,8 @@ describe('page visibility', () => {
     expect(fake.activeCount()).toBe(1)
   })
 
-  test('visible again: listens again, with a new source and a new 3 s', () => {
-    const { fake, result, onNotice } = delivering()
+  test('visible again: listens again, with a new source and a new 3 s', async () => {
+    const { fake, result, onNotice } = await delivering({ tapped: true })
     const first = result.current.source
     setVisibility('hidden')
 
@@ -373,9 +532,9 @@ describe('page visibility', () => {
 })
 
 describe('only in portrait', () => {
-  test('to landscape while on: stops, source null, compassLandscape; back to portrait: listens again', () => {
+  test('to landscape while on, the button tapped in this run: stops, source null, compassLandscape; back to portrait: listens again', async () => {
     const orientation = stubOrientation(false)
-    const { fake, result, onNotice, onChange } = delivering()
+    const { fake, result, onNotice, onChange } = await delivering({ tapped: true })
     expect(result.current.landscape).toBe(false)
 
     orientation.turn('landscape')
@@ -397,9 +556,20 @@ describe('only in portrait', () => {
     expect(fake.enable).not.toHaveBeenCalled()
   })
 
-  test('turned on in landscape: compassLandscape after granted, no listening', async () => {
+  test('to landscape while on, the button never tapped (decision Z5): stops, no notice', async () => {
+    const orientation = stubOrientation(false)
+    const { fake, result, onNotice } = await delivering()
+
+    orientation.turn('landscape')
+
+    expect(result.current.landscape).toBe(true)
+    expect(fake.activeCount()).toBe(0)
+    expect(onNotice).not.toHaveBeenCalled()
+  })
+
+  test('turned on in landscape: compassLandscape after granted (the tap counts), no listening', async () => {
     stubOrientation(true)
-    const { fake, result, onNotice } = setup()
+    const { fake, result, onNotice } = await setup(false, { permission: 'unknown' })
 
     act(() => result.current.toggle())
     expect(onNotice).not.toHaveBeenCalled()
@@ -409,26 +579,29 @@ describe('only in portrait', () => {
     expect(fake.watch).not.toHaveBeenCalled()
   })
 
-  test('opened in landscape with the compass on: compassLandscape, no listening', () => {
+  test.each([
+    [true, ['compassLandscape']],
+    [false, []],
+  ])('opened in landscape with the compass on, tapped %s: notices %j, no listening', async (tapped, notices) => {
     stubOrientation(true)
-    const { fake, onNotice } = setup(true)
+    const { fake, onNotice } = await setup(true, { tapped })
 
-    expect(onNotice).toHaveBeenCalledExactlyOnceWith('compassLandscape')
+    expect(onNotice.mock.calls.map((call) => call[0])).toEqual(notices)
     expect(fake.watch).not.toHaveBeenCalled()
   })
 
-  test('landscape while off: nothing', () => {
+  test('landscape while off: nothing', async () => {
     const orientation = stubOrientation(false)
-    const { onNotice } = setup()
+    const { onNotice } = await setup(false, { tapped: true })
 
     orientation.turn('landscape')
 
     expect(onNotice).not.toHaveBeenCalled()
   })
 
-  test('a tap in landscape turns it off', () => {
+  test('a tap in landscape turns it off', async () => {
     stubOrientation(true)
-    const { fake, result, onChange } = setup(true)
+    const { fake, result, onChange } = await setup(true)
 
     act(() => result.current.toggle())
 
@@ -438,8 +611,8 @@ describe('only in portrait', () => {
 })
 
 describe('turning it off and unmount', () => {
-  test('toggle while on: stops, onChange(false), no enable()', () => {
-    const { fake, result, onChange } = delivering()
+  test('toggle while on: stops, onChange(false), no enable()', async () => {
+    const { fake, result, onChange } = await delivering()
 
     act(() => result.current.toggle())
 
@@ -449,8 +622,8 @@ describe('turning it off and unmount', () => {
     expect(result.current.source).toBeNull()
   })
 
-  test('nothing listens after unmount, and the pending frame is cancelled', () => {
-    const { fake, unmount, deliveries } = delivering()
+  test('nothing listens after unmount, and the pending frame is cancelled', async () => {
+    const { fake, unmount, deliveries } = await delivering()
     const got = deliveries()
     act(() => fake.emit(100))
 

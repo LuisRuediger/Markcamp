@@ -7,10 +7,10 @@ import type { SessionIdentitySource, SessionStore } from '../core/sessionStore'
 import BottomNav, { type NavTab } from './BottomNav'
 import HomeScreen from './HomeScreen'
 import { ptBR } from './i18n/pt-BR'
+import { createCompassPermission, type CompassPermission } from './map/compassPermission'
 import type { MapView } from './map/mapMarkers'
 import MapScreen from './MapScreen'
 import NewProjectScreen from './NewProjectScreen'
-import NewSiteScreen from './NewSiteScreen'
 import ProjectScreen from './ProjectScreen'
 import RecordEventScreen from './RecordEventScreen'
 import SettingsScreen from './SettingsScreen'
@@ -27,9 +27,12 @@ interface AppProps {
   commands: LocalCommands
   /** Read once per run in main.tsx (ADR 0008, decision 11). */
   installed: boolean
-  /** Used by the Map and New site screens, each starting and stopping its own watch. */
+  /** Used by the Map screen only, which starts and stops its own watch (New site is a mode of it since slice F5-1). */
   geolocation: GeolocationPort
-  /** The compass, used by the Map screen only, which asks for it on the first tap (slice F4-5). */
+  /**
+   * The compass, listened to by the Map screen only. Its permission is asked in the tap that
+   * opens the map, or on the first tap on it (decision Z3 of slice F5-1).
+   */
   heading: HeadingPort
   /** Thunderforest API key (decision R3 of slice F4-1), passed down to the map only. */
   tileApiKey: string
@@ -37,15 +40,21 @@ interface AppProps {
   appVersion: string
 }
 
+/** The props under App: the compass permission is created once, in App. */
+type InnerProps = Omit<AppProps, 'installed'> & { compassPermission: CompassPermission }
+
 type ReadySnapshot = Extract<LocalSessionSnapshot, { readonly status: 'ready' }>
 
 // Navigation (decisions J2 of slice F3, L2 of slice F3-3a, R6 and R7 of slice F4-1, T2 and T7
 // of slice F4-2a): screens kept in memory, no router. Map, List, Projects and Settings have
-// the bottom bar; New site, Site and Record have "Voltar", which goes back to the screen they
-// were opened from (`from`). Record keeps its site's `from`, so the Site screen it returns to
-// still knows its own way back. New project opens only from Projects and goes back there.
-// Record opened from the map's site panel goes back to the map (`back`, slice F4-7), where the
-// panel reopens from `openSite`; opened from the Site screen, it goes back there.
+// the bottom bar; Site and Record have "Voltar", which goes back to the screen they were
+// opened from (`from`). Record keeps its site's `from`, so the Site screen it returns to still
+// knows its own way back. New project opens only from Projects and goes back there. Record
+// opened from the map's site panel goes back to the map (`back`, slice F4-7), where the panel
+// reopens from `openSite`; opened from the Site screen, it goes back there. New site is not a
+// screen but a mode of the map (decision C3-b of slice F5-1, `newSite`): the + on Mapa, Lista
+// and Ajustes opens the current project's map in it, and closing or saving leaves the user on
+// the map.
 type SiteOrigin = 'map' | 'list'
 type Screen =
   | { readonly kind: 'projects' }
@@ -53,7 +62,6 @@ type Screen =
   | { readonly kind: 'newProject' }
   | { readonly kind: 'map'; readonly projectId: string }
   | { readonly kind: 'list'; readonly projectId: string }
-  | { readonly kind: 'newSite'; readonly projectId: string; readonly suggestedName: string; readonly from: NavTab }
   | { readonly kind: 'site'; readonly projectId: string; readonly baitSiteId: string; readonly from: SiteOrigin }
   | {
       readonly kind: 'record'
@@ -95,10 +103,21 @@ interface Nav {
    */
   readonly mapView: { readonly projectId: string; readonly view: MapView } | null
   /**
-   * The map's compass is on (decision W6 of slice F4-5): kept when the user leaves the map and
-   * comes back. Memory only: reopening the app, or a new session, starts with it off.
+   * The map's compass is on (decision Z2 of slice F5-1, which replaced W6's "off at start"):
+   * kept when the user leaves the map and comes back. Memory only: reopening the app, or a new
+   * session, starts with it on; turned off, it stays off until then.
    */
   readonly compassOn: boolean
+  /**
+   * The compass button was tapped in this run (decision Z5 of slice F5-1): only then do the
+   * compass's notices show. Memory only.
+   */
+  readonly compassTapped: boolean
+  /**
+   * The New site mode of a project's map (decision C3-b of slice F5-1), with "Isca N" computed
+   * once, when + was tapped. Memory only; any screen other than that project's map discards it.
+   */
+  readonly newSite: { readonly projectId: string; readonly suggestedName: string } | null
   /**
    * The site whose panel is open on its project's map (decision Y8 of slice F4-7), so coming
    * back from Record or Site reopens it. Memory only, like mapView; any screen other than that
@@ -109,18 +128,18 @@ interface Nav {
 
 /** Where a session opens, decided once per ready snapshot (slice F4-2b). Never a saved map view. */
 function startNav(snapshot: ReadySnapshot, start: Exclude<StartScreen, { readonly kind: 'deciding' }>): Nav {
+  const rest: Omit<Nav, 'snapshot' | 'screen' | 'currentProjectId'> = {
+    mapView: null,
+    compassOn: true,
+    compassTapped: false,
+    newSite: null,
+    openSite: null,
+  }
   switch (start.kind) {
     case 'projects':
-      return { snapshot, screen: PROJECTS, currentProjectId: null, mapView: null, compassOn: false, openSite: null }
+      return { snapshot, screen: PROJECTS, currentProjectId: null, ...rest }
     case 'map':
-      return {
-        snapshot,
-        screen: { kind: 'map', projectId: start.projectId },
-        currentProjectId: start.projectId,
-        mapView: null,
-        compassOn: false,
-        openSite: null,
-      }
+      return { snapshot, screen: { kind: 'map', projectId: start.projectId }, currentProjectId: start.projectId, ...rest }
   }
 }
 
@@ -137,9 +156,20 @@ function LocalStatusScreen({ store, children }: { store: AppStore; children: Rea
   )
 }
 
-type ReadyProps = Omit<AppProps, 'installed'> & { email: string | null; snapshot: ReadySnapshot }
+type ReadyProps = InnerProps & { email: string | null; snapshot: ReadySnapshot }
 
-function Ready({ store, local, commands, geolocation, heading, tileApiKey, appVersion, email, snapshot }: ReadyProps) {
+function Ready({
+  store,
+  local,
+  commands,
+  geolocation,
+  heading,
+  compassPermission,
+  tileApiKey,
+  appVersion,
+  email,
+  snapshot,
+}: ReadyProps) {
   const lastProjectId = useSyncExternalStore(snapshot.lastProjectId.subscribe, snapshot.lastProjectId.getSnapshot)
   const projects = useSyncExternalStore(snapshot.projects.subscribe, snapshot.projects.getSnapshot)
   const start = startScreen(lastProjectId, projects)
@@ -163,7 +193,8 @@ function Ready({ store, local, commands, geolocation, heading, tileApiKey, appVe
       </LocalStatusScreen>
     )
   }
-  const { screen, currentProjectId } = state
+  const { screen, currentProjectId, compassOn } = state
+  const openNewSite = state.newSite
   const update = (change: (current: Nav) => Partial<Omit<Nav, 'snapshot'>>) =>
     setNav((previous) => {
       // A handler of another session's screen changes nothing.
@@ -176,18 +207,35 @@ function Ready({ store, local, commands, geolocation, heading, tileApiKey, appVe
   // (StrictMode runs it twice). local.rememberProject is ui's only write outside the
   // localCommands commands, local.retry and local.discard; it never enters the queue.
   // The site panel stays open only through its project's map, Site and Record screens (Y8):
-  // the bar, the +, Projetos, Ajustes, another project and New project close it.
-  const go = (next: Screen) => {
+  // the bar, the +, Projetos, Ajustes, another project and New project close it. The New site
+  // mode stays only on its project's map (C3-b): the bar's Mapa keeps it; Lista, Projetos,
+  // Ajustes and another project discard it. `newSite` opens it, closing the site panel.
+  const go = (next: Screen, newSite: Nav['newSite'] = null) => {
     if ('projectId' in next && next.projectId !== currentProjectId) void local.rememberProject(next.projectId)
+    // Z3 (i): the tap that opens the map asks for the compass, inside the tap, before any
+    // await. Called after an await (Record's Salvar), Safari answers "outside a gesture" and
+    // nothing changes: the first tap on the map asks then. A refusal turns it off, silently.
+    if (next.kind === 'map' && compassOn && compassPermission.getSnapshot() === 'unknown') {
+      const answer = compassPermission.request()
+      if (answer !== null) {
+        void answer.then((permission) => {
+          if (permission === 'denied' || permission === 'unsupported') update(() => ({ compassOn: false }))
+        })
+      }
+    }
     update((current) => {
       const keepsPanel =
+        newSite === null &&
         current.openSite !== null &&
         (next.kind === 'map' || next.kind === 'site' || next.kind === 'record') &&
         next.projectId === current.openSite.projectId
+      const keepsNewSite =
+        current.newSite !== null && next.kind === 'map' && next.projectId === current.newSite.projectId
       return {
         screen: next,
         currentProjectId: 'projectId' in next ? next.projectId : current.currentProjectId,
         openSite: keepsPanel ? current.openSite : null,
+        newSite: newSite ?? (keepsNewSite ? current.newSite : null),
       }
     })
   }
@@ -208,7 +256,12 @@ function Ready({ store, local, commands, geolocation, heading, tileApiKey, appVe
         onProjects={() => go(PROJECTS)}
         onSettings={() => go(SETTINGS)}
         onNewSite={(suggestedName) => {
-          if (currentProjectId !== null) go({ kind: 'newSite', projectId: currentProjectId, suggestedName, from: tab })
+          if (currentProjectId === null) return
+          // + again while the mode is open on this map: nothing (the name typed stays).
+          const aiming =
+            screen.kind === 'map' && screen.projectId === currentProjectId && openNewSite?.projectId === currentProjectId
+          if (aiming) return
+          go({ kind: 'map', projectId: currentProjectId }, { projectId: currentProjectId, suggestedName })
         }}
         onNewProject={() => go(NEW_PROJECT)}
       />
@@ -238,6 +291,7 @@ function Ready({ store, local, commands, geolocation, heading, tileApiKey, appVe
       const { projectId } = screen
       const saved = state.mapView
       const openSite = state.openSite
+      const newSite = state.newSite
       return withNav(
         'map',
         // Keyed by project: another project's map is another Leaflet map, with its own start.
@@ -247,8 +301,14 @@ function Ready({ store, local, commands, geolocation, heading, tileApiKey, appVe
           tileApiKey={tileApiKey}
           geolocation={geolocation}
           heading={heading}
+          compassPermission={compassPermission}
           compassOn={state.compassOn}
           onCompassChange={(on) => update(() => ({ compassOn: on }))}
+          compassTapped={state.compassTapped}
+          onCompassTapped={() => update(() => ({ compassTapped: true }))}
+          newSite={newSite !== null && newSite.projectId === projectId ? newSite : null}
+          onNewSiteClose={() => update(() => ({ newSite: null }))}
+          commands={commands}
           savedView={saved !== null && saved.projectId === projectId ? saved.view : null}
           onViewChange={(view) => update(() => ({ mapView: { projectId, view } }))}
           openSiteId={openSite !== null && openSite.projectId === projectId ? openSite.baitSiteId : null}
@@ -269,19 +329,6 @@ function Ready({ store, local, commands, geolocation, heading, tileApiKey, appVe
           local={local}
           onOpenSite={(baitSiteId) => go({ kind: 'site', projectId, baitSiteId, from: 'list' })}
         />,
-      )
-    }
-    case 'newSite': {
-      const back = () => go(tabScreen(screen.from, screen.projectId))
-      return (
-        <NewSiteScreen
-          projectId={screen.projectId}
-          suggestedName={screen.suggestedName}
-          geolocation={geolocation}
-          commands={commands}
-          onBack={back}
-          onSaved={back}
-        />
       )
     }
     case 'site': {
@@ -323,10 +370,11 @@ function SignedIn({
   commands,
   geolocation,
   heading,
+  compassPermission,
   tileApiKey,
   appVersion,
   email,
-}: Omit<AppProps, 'installed'> & { email: string | null }) {
+}: InnerProps & { email: string | null }) {
   const snapshot = useSyncExternalStore(local.subscribe, local.getSnapshot)
 
   switch (snapshot.status) {
@@ -361,6 +409,7 @@ function SignedIn({
           commands={commands}
           geolocation={geolocation}
           heading={heading}
+          compassPermission={compassPermission}
           tileApiKey={tileApiKey}
           appVersion={appVersion}
           email={email}
@@ -370,7 +419,7 @@ function SignedIn({
   }
 }
 
-function Body({ store, local, commands, geolocation, heading, tileApiKey, appVersion }: Omit<AppProps, 'installed'>) {
+function Body({ store, local, commands, geolocation, heading, compassPermission, tileApiKey, appVersion }: InnerProps) {
   const session = useSyncExternalStore(store.subscribe, store.getSnapshot)
 
   switch (session.status) {
@@ -390,6 +439,7 @@ function Body({ store, local, commands, geolocation, heading, tileApiKey, appVer
           commands={commands}
           geolocation={geolocation}
           heading={heading}
+          compassPermission={compassPermission}
           tileApiKey={tileApiKey}
           appVersion={appVersion}
           email={session.email}
@@ -399,6 +449,9 @@ function Body({ store, local, commands, geolocation, heading, tileApiKey, appVer
 }
 
 function App({ store, local, commands, installed, geolocation, heading, tileApiKey, appVersion }: AppProps) {
+  // One per run of the app (decision Z3 of slice F5-1): iOS keeps the answer while the page
+  // lives, so neither a new session nor a remount of the map may forget it.
+  const [compassPermission] = useState(() => createCompassPermission(heading))
   return (
     <>
       {/* In every state: on the iPhone a sign-in done in a Safari tab does not carry into
@@ -410,6 +463,7 @@ function App({ store, local, commands, installed, geolocation, heading, tileApiK
         commands={commands}
         geolocation={geolocation}
         heading={heading}
+        compassPermission={compassPermission}
         tileApiKey={tileApiKey}
         appVersion={appVersion}
       />

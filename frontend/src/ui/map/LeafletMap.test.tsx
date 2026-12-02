@@ -48,6 +48,7 @@ function setup(
     stacks: readonly MapStack[]
     openStack: string | null
     openSite: string | null
+    itemsInteractive: boolean
   } = {
     markers,
     position,
@@ -55,6 +56,7 @@ function setup(
     stacks,
     openStack: null,
     openSite: null,
+    itemsInteractive: true,
   }
   const element = () => (
     <StrictMode>
@@ -68,6 +70,7 @@ function setup(
         startView={startView}
         onSelect={onSelect}
         onSelectStack={onSelectStack}
+        itemsInteractive={current.itemsInteractive}
         onViewChange={onViewChange}
         position={current.position}
         heading={current.heading}
@@ -94,6 +97,7 @@ function setup(
     rerenderPosition: (next: GeoReading | null) => rerender({ position: next }),
     rerenderHeading: (next: HeadingSource | null) => rerender({ heading: next }),
     rerenderOpenSite: (next: string | null, openStack: string | null = null) => rerender({ openSite: next, openStack }),
+    rerenderInteractive: (next: boolean) => rerender({ itemsInteractive: next }),
   }
 }
 
@@ -864,6 +868,127 @@ describe('the site panel on the map (slice F4-7)', () => {
 
       expect(panBy).not.toHaveBeenCalled()
       expect(onViewChange).not.toHaveBeenCalled()
+    })
+  })
+})
+
+describe('the New site crosshair (slice F5-1)', () => {
+  describe('pointAt and placeAt', () => {
+    const HERE = { latitude: -27.1234567, longitude: -49.7654321 }
+
+    test.each([
+      ['the middle', 200, 200],
+      ['above the middle, as under the crosshair', 200, 130],
+      ['off to one side', 90, 310],
+    ])('placeAt(…, 18, x, y) then pointAt(x, y) gives the point back at zoom 18: %s', async (_name, x, y) => {
+      const { handle, onViewChange } = setup([A, B], { latitude: -27.1, longitude: -49.1, zoom: 15 })
+
+      handle().placeAt(HERE.latitude, HERE.longitude, 18, x, y)
+
+      // Reported like any move, after any animation.
+      await vi.waitFor(() => expect(onViewChange).toHaveBeenCalled())
+      expect(onViewChange.mock.calls.at(-1)?.[0].zoom).toBe(18)
+      const point = handle().pointAt(x, y)
+      expect(Math.abs((point?.latitude ?? 0) - HERE.latitude)).toBeLessThan(1e-6)
+      expect(Math.abs((point?.longitude ?? 0) - HERE.longitude)).toBeLessThan(1e-6)
+    })
+
+    test('zoom 19 asked: zoom 18, the map maximum, with the point still at (x, y)', async () => {
+      const { handle, onViewChange } = setup([A, B], { latitude: -27.1, longitude: -49.1, zoom: 15 })
+
+      handle().placeAt(HERE.latitude, HERE.longitude, 19, 200, 130)
+
+      await vi.waitFor(() => expect(onViewChange).toHaveBeenCalled())
+      expect(onViewChange.mock.calls.at(-1)?.[0].zoom).toBe(18)
+      const point = handle().pointAt(200, 130)
+      expect(Math.abs((point?.latitude ?? 0) - HERE.latitude)).toBeLessThan(1e-6)
+      expect(Math.abs((point?.longitude ?? 0) - HERE.longitude)).toBeLessThan(1e-6)
+    })
+
+    test('pointAt(200, 200) is the centre; null after unmount; placeAt then does nothing', () => {
+      const { handle, unmount } = setup([A, B], { latitude: -27.1, longitude: -49.1, zoom: 15 })
+      const map = handle()
+
+      // To within Leaflet's rounding of the pixel origin to whole pixels (about 4 m at zoom 15).
+      expect(map.pointAt(200, 200)).toEqual({ latitude: expect.closeTo(-27.1, 4), longitude: expect.closeTo(-49.1, 4) })
+
+      unmount()
+      expect(map.pointAt(200, 200)).toBeNull()
+      expect(() => map.placeAt(HERE.latitude, HERE.longitude, 18, 200, 130)).not.toThrow()
+    })
+  })
+
+  describe('itemsInteractive', () => {
+    function stack(ids: readonly string[]): MapStack {
+      return {
+        key: stackKey(ids),
+        ids,
+        latitude: -27.3,
+        longitude: -49.3,
+        looks: ['armed', 'armed'],
+        count: ids.length,
+        label: `${ids.length} iscas no mesmo ponto`,
+        priority: LOOK_PRIORITY.armed,
+      }
+    }
+
+    const S = stack(['s-8', 's-9'])
+    const items = () => [...document.querySelectorAll<HTMLElement>(`[${MAP_ITEM_ATTRIBUTE}]`)]
+
+    test('false: clicks, Enter and Space do nothing; out of the tab order; presses go through; the same elements', () => {
+      const { onSelect, onSelectStack, rerenderInteractive } = setup([A, B], null, null, null, [S])
+      const before = items()
+      expect(before).toHaveLength(3)
+
+      rerenderInteractive(false)
+
+      expect(items()).toEqual(before)
+      for (const item of before) {
+        expect(item.tabIndex).toBe(-1)
+        expect(item.getAttribute('tabindex')).toBe('-1')
+        expect(item.style.pointerEvents).toBe('none')
+        fireEvent.click(item)
+        fireEvent.keyDown(item, { key: 'Enter' })
+        const notCancelled = fireEvent.keyDown(item, { key: ' ' })
+        // Space is not taken either.
+        expect(notCancelled).toBe(true)
+      }
+      expect(onSelect).not.toHaveBeenCalled()
+      expect(onSelectStack).not.toHaveBeenCalled()
+    })
+
+    test('back to true: tappable again, in the tab order, on the same elements', () => {
+      const { onSelect, onSelectStack, rerenderInteractive } = setup([A, B], null, null, null, [S])
+      const before = items()
+      rerenderInteractive(false)
+
+      rerenderInteractive(true)
+
+      expect(items()).toEqual(before)
+      for (const item of before) {
+        expect(item.tabIndex).toBe(0)
+        expect(item.style.pointerEvents).toBe('')
+      }
+      fireEvent.click(markerButton('Isca 2, active'))
+      fireEvent.keyDown(screen.getByRole('button', { name: '2 iscas no mesmo ponto' }), { key: 'Enter' })
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith('2')
+      expect(onSelectStack).toHaveBeenCalledExactlyOnceWith(['s-8', 's-9'])
+    })
+
+    test('false: a marker that comes or changes meanwhile is not interactive either', () => {
+      const { onSelect, rerenderInteractive, rerenderWith, rerenderOpenSite } = setup([A], null, null, null, [])
+      rerenderInteractive(false)
+
+      rerenderWith([A, B])
+      // A new icon (the open ring) on an existing marker.
+      rerenderOpenSite('1')
+
+      for (const item of items()) {
+        expect(item.tabIndex).toBe(-1)
+        expect(item.style.pointerEvents).toBe('none')
+        fireEvent.click(item)
+      }
+      expect(onSelect).not.toHaveBeenCalled()
     })
   })
 })

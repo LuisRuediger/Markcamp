@@ -305,6 +305,41 @@ main.map-screen {
   text-overflow: ellipsis;
 }
 
+/* The header card in the New site mode (slice F5-1): the same box, with the crosshair icon and
+   the hint instead of the logo and texts. Its usual height, so the card does not shrink. */
+.map-header--aiming {
+  box-sizing: border-box;
+  min-height: 64px;
+}
+
+.map-header__aim-icon {
+  flex: none;
+}
+
+.map-header__hint {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* The New site crosshair (slice F5-1): an 80 px SVG centred on the point MapScreen measures,
+   above the map, under the header card, the buttons and the panel (which come later in the
+   page). It takes no touch: the map under it is dragged. */
+.map-aim {
+  position: absolute;
+  z-index: 1;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.map-aim svg {
+  position: absolute;
+  left: -40px;
+  top: -40px;
+}
+
 .map-empty {
   position: absolute;
   left: 50%;
@@ -864,9 +899,110 @@ main.map-screen {
   font-weight: 600;
 }
 
+/* The New site mode of the map (decision C3-b of slice F5-1). Values from the mockup's "F5-1 ·
+   Novo ponto com mira". --aim-panel-height is the panel's resting height there (date closed,
+   no alert); MapScreen.tsx places the crosshair from the same value. The date open or an alert
+   make the panel grow upwards and cover the buttons above it for a while, like the keyboard
+   does: not drawn in the mockup, decided while building the slice. */
+main.map-screen--aiming {
+  --aim-panel-height: 281px;
+}
+
+/* The site panel's place and look, leaving Leaflet's attribution visible under it (ADR 0007
+   decision 10). No scrolling at rest. */
+.new-site-panel {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 22px;
+  z-index: 1;
+  box-sizing: border-box;
+  min-height: var(--aim-panel-height);
+  max-height: calc(100% - 140px - env(safe-area-inset-top));
+  overflow-y: auto;
+  padding: 8px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-radius: 20px;
+  background: var(--color-surface);
+  box-shadow: 0 6px 20px rgba(22, 32, 26, 0.25);
+}
+
+.new-site-panel__form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+}
+
+.new-site-panel .field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.new-site-panel .field__input {
+  width: 100%;
+  height: 52px;
+  box-sizing: border-box;
+}
+
+/* No ring here (on the mockup): the 2 px dark border and the open keyboard already show where
+   you type. Without this the browser's default focus ring shows; there is no global rule. */
+.new-site-panel .field__input:focus {
+  outline: none;
+}
+
+.new-site-panel .link-button {
+  min-height: 44px;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.new-site-panel__save {
+  flex: none;
+  height: 56px;
+  border: none;
+  border-radius: 16px;
+  background: var(--color-honey);
+  color: var(--color-on-honey);
+  font-size: 17px;
+  font-weight: 700;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+/* As .primary-button:disabled. */
+.new-site-panel__save:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Above the panel while aiming: the centre button, a notice and the scale, the scale still
+   bottom-aligned with the centre button. */
+.map-screen--aiming .map-center,
+.map-screen--aiming .map-notice {
+  bottom: calc(22px + var(--aim-panel-height) + 12px);
+}
+
+.map-screen--aiming .leaflet-map .leaflet-control-scale {
+  margin-bottom: calc(22px + var(--aim-panel-height) + 12px);
+}
+
+/* The iOS keyboard (slice F5-1): MapScreen sets --keyboard-lift from the visual viewport while
+   aiming. The panel, the centre button, a notice and Leaflet's bottom controls (the scale and
+   the attribution) rise just above the keyboard; the map and the crosshair never move. */
+.map-screen--aiming .new-site-panel,
+.map-screen--aiming .map-center,
+.map-screen--aiming .map-notice,
+.map-screen--aiming .leaflet-map .leaflet-bottom {
+  transform: translateY(calc(-1 * var(--keyboard-lift, 0px)));
+}
+
 /* Projetos, Ajustes and Novo projeto in the design's look (decision T12 of slice F4-2a). New
-   classes only: the element rules above, and the List, Site, Record, New site and sign-in
-   screens, look exactly as before. */
+   classes only: the element rules above, and the List, Site, Record and sign-in screens, look
+   exactly as before. */
 
 /* The page's background covers the whole screen; the content keeps the 24rem column on wide
    screens and 16 px gutters on the phone. */

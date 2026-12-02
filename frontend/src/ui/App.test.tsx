@@ -4,6 +4,7 @@ import { createFakeLocalStore } from '../core/fakeLocalStore'
 import { toHistoryInstant, type HistoryInstant } from '../core/historyOrder'
 import { createLocalCommands } from '../core/localCommands'
 import type { LocalSessionSnapshot } from '../core/localSession'
+import type { HeadingPermission } from '../core/ports'
 import { LOADING, type LocalEvent, type LocalStore, type Observable, type ProjectsRaw } from '../core/localStore'
 import type { SessionSnapshot } from '../core/sessionStore'
 import App from './App'
@@ -203,7 +204,10 @@ describe('navigation', () => {
   const mapShown = () => screen.queryByText('Apiário · 2 iscas') !== null
   /** The List's title: the Map's h1 is "MarkCamp". */
   const listHeading = () => screen.queryByRole('heading', { name: 'Apiário' })
+  /** The New site panel over the map (slice F5-1): its title. */
   const newSiteHeading = () => screen.queryByRole('heading', { name: ptBR.sites.newSite })
+  const nameInput = () => screen.getByLabelText<HTMLInputElement>(ptBR.sites.nameLabel)
+  const aimHint = () => screen.queryByText(ptBR.map.aimHint)
   const newProjectHeading = () => screen.queryByRole('heading', { name: ptBR.projects.newProject })
   const settingsHeading = () => screen.queryByRole('heading', { name: ptBR.settings.title })
   /** The Site screen's title (level 1): the site panel's is a level 2 heading with the same name. */
@@ -315,40 +319,7 @@ describe('navigation', () => {
     expect(mapShown()).toBe(false)
   })
 
-  test("+ on the map opens New site with the suggested name; Voltar goes back to the map and stops New site's GPS", async () => {
-    const { geo } = await renderReady()
-    await openProject()
-
-    click(ptBR.sites.newSite)
-    expect(newSiteHeading()).toBeTruthy()
-    expect(screen.getByLabelText<HTMLInputElement>(ptBR.sites.nameLabel).value).toBe('Isca 3')
-    // The map's watch, then New site's own.
-    expect(geo.watch).toHaveBeenCalledTimes(2)
-
-    back()
-    expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
-    expect(newSiteHeading()).toBeNull()
-    // Three watches started (map, New site, map again), and only the map's last one is on.
-    expect(geo.watch).toHaveBeenCalledTimes(3)
-    expect(geo.activeCount()).toBe(1)
-  })
-
-  test("'queued' on New site goes back to the map, with New site's GPS stopped", async () => {
-    const { geo, local } = await renderReady()
-    await openProject()
-    click(ptBR.sites.newSite)
-
-    act(() => geo.emit({ latitude: -27.3, longitude: -49.3, accuracyM: 6 }))
-    click(ptBR.sites.save)
-
-    expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
-    expect(local.submit).toHaveBeenCalledOnce()
-    // Only the map's new watch is on.
-    expect(geo.watch).toHaveBeenCalledTimes(3)
-    expect(geo.activeCount()).toBe(1)
-  })
-
-  test('the map watches the position; New site stops it and starts its own, never two at once (slice F4-3)', async () => {
+  test('the map watches the position once, in the New site mode too (slices F4-3 and F5-1)', async () => {
     const { geo } = await renderReady()
     expect(geo.watch).not.toHaveBeenCalled()
 
@@ -358,12 +329,8 @@ describe('navigation', () => {
 
     click(ptBR.sites.newSite)
     expect(newSiteHeading()).toBeTruthy()
-    expect(geo.watch).toHaveBeenCalledTimes(2)
-    expect(geo.activeCount()).toBe(1)
-
-    back()
-    await screen.findByText('Apiário · 2 iscas')
-    expect(geo.watch).toHaveBeenCalledTimes(3)
+    click(ptBR.map.panelClose)
+    expect(geo.watch).toHaveBeenCalledOnce()
     expect(geo.activeCount()).toBe(1)
 
     // Leaving the map for a screen without GPS stops it.
@@ -372,20 +339,145 @@ describe('navigation', () => {
     expect(geo.activeCount()).toBe(0)
   })
 
-  test('+ on the Lista: Voltar and Salvar go back to the Lista', async () => {
-    const { geo } = await renderReady()
-    await openList()
+  describe('New site, a mode of the map (decision C3-b of slice F5-1)', () => {
+    test('+ on the map opens the crosshair mode: "Novo ponto" with "Isca 3", the hint; + again changes nothing', async () => {
+      const { geo } = await renderReady()
+      await openProject()
 
-    click(ptBR.sites.newSite)
-    expect(newSiteHeading()).toBeTruthy()
-    back()
-    expect(listHeading()).toBeTruthy()
+      click(ptBR.sites.newSite)
+      expect(newSiteHeading()).toBeTruthy()
+      expect(nameInput().value).toBe('Isca 3')
+      expect(aimHint()).toBeTruthy()
+      expect(screen.getByRole('button', { name: ptBR.nav.map }).getAttribute('aria-current')).toBe('page')
 
-    click(ptBR.sites.newSite)
-    act(() => geo.emit({ latitude: -27.3, longitude: -49.3, accuracyM: 6 }))
-    click(ptBR.sites.save)
-    expect(await screen.findByRole('heading', { name: 'Apiário' })).toBeTruthy()
-    expect(mapShown()).toBe(false)
+      fireEvent.change(nameInput(), { target: { value: 'Ipê' } })
+      click(ptBR.sites.newSite)
+      expect(screen.getAllByRole('region', { name: ptBR.sites.newSite })).toHaveLength(1)
+      expect(nameInput().value).toBe('Ipê')
+      // The map's own watch only: the mode starts none.
+      expect(geo.watch).toHaveBeenCalledOnce()
+    })
+
+    test.each([
+      ['the Lista', async () => {
+        await openList()
+      }],
+      ['Ajustes', async () => {
+        await openProject()
+        click(ptBR.nav.settings)
+        expect(settingsHeading()).toBeTruthy()
+      }],
+    ])('+ on %s opens the map of the current project in the mode', async (_name, before) => {
+      await renderReady()
+      await before()
+
+      click(ptBR.sites.newSite)
+
+      expect(await screen.findByRole('heading', { name: ptBR.sites.newSite })).toBeTruthy()
+      expect(nameInput().value).toBe('Isca 3')
+      expect(aimHint()).toBeTruthy()
+      expect(screen.getByRole('button', { name: ptBR.nav.map }).getAttribute('aria-current')).toBe('page')
+      expect(screen.getByRole('button', { name: 'Isca 1, Armada' })).toBeTruthy()
+    })
+
+    test.each([
+      ['Lista', () => click(ptBR.nav.list)],
+      ['Projetos', () => click(ptBR.nav.projects)],
+      ['Ajustes', () => click(ptBR.nav.settings)],
+    ])('in the mode, %s discards it: back on the map by Mapa, no panel', async (_name, leave) => {
+      await renderReady()
+      await openProject()
+      click(ptBR.sites.newSite)
+
+      leave()
+      expect(newSiteHeading()).toBeNull()
+      click(ptBR.nav.map)
+
+      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(newSiteHeading()).toBeNull()
+      expect(aimHint()).toBeNull()
+    })
+
+    test('in the mode, Mapa keeps it, with what was typed', async () => {
+      await renderReady()
+      await openProject()
+      click(ptBR.sites.newSite)
+      fireEvent.change(nameInput(), { target: { value: 'Ipê' } })
+
+      click(ptBR.nav.map)
+
+      expect(newSiteHeading()).toBeTruthy()
+      expect(nameInput().value).toBe('Ipê')
+    })
+
+    test('in the mode, another project discards it', async () => {
+      await renderReady()
+      await openProject()
+      click(ptBR.sites.newSite)
+
+      click(ptBR.nav.projects)
+      click('Outro')
+      await screen.findByText('Outro · 1 isca')
+      expect(newSiteHeading()).toBeNull()
+      click(ptBR.nav.projects)
+      click('Apiário')
+
+      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(newSiteHeading()).toBeNull()
+    })
+
+    test.each([
+      ['the X', () => click(ptBR.map.panelClose)],
+      ['Escape', () => fireEvent.keyDown(nameInput(), { key: 'Escape' })],
+    ])('%s closes it and stays on the map', async (_name, close) => {
+      await renderReady()
+      await openProject()
+      click(ptBR.sites.newSite)
+
+      close()
+
+      expect(newSiteHeading()).toBeNull()
+      expect(screen.getByText('Apiário · 2 iscas')).toBeTruthy()
+      // Closed for good: Mapa does not bring it back.
+      click(ptBR.nav.map)
+      expect(newSiteHeading()).toBeNull()
+    })
+
+    test("'queued' on Salvar closes it and stays on the map; the site is queued with no accuracy", async () => {
+      const { local } = await renderReady()
+      await openProject()
+      click(ptBR.sites.newSite)
+
+      click(ptBR.sites.save)
+
+      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(newSiteHeading()).toBeNull()
+      expect(local.submit).toHaveBeenCalledOnce()
+      expect(local.submit.mock.calls[0]?.[0]).toMatchObject({ kind: 'createBaitSite', name: 'Isca 3', locationAccuracyM: null })
+    })
+
+    test('opening it closes the site panel; closing it brings no panel back', async () => {
+      await renderReady()
+      await openPanel()
+
+      click(ptBR.sites.newSite)
+      expect(sitePanel()).toBeNull()
+      expect(newSiteHeading()).toBeTruthy()
+
+      click(ptBR.map.panelClose)
+      expect(sitePanel()).toBeNull()
+    })
+
+    test('a site marker in the mode opens nothing', async () => {
+      await renderReady()
+      await openProject()
+      click(ptBR.sites.newSite)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Isca 1, Armada' }))
+
+      expect(sitePanel()).toBeNull()
+      expect(newSiteHeading()).toBeTruthy()
+    })
   })
 
   test('+ on Projects, after a project was opened: Novo projeto, no bar; Voltar goes back to Projects', async () => {
@@ -452,25 +544,6 @@ describe('navigation', () => {
     click(ptBR.nav.map)
     expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
     expect(settingsHeading()).toBeNull()
-  })
-
-  test('+ on Ajustes opens Novo ponto; Voltar and Salvar go back to Ajustes', async () => {
-    const { geo } = await renderReady()
-    await openProject()
-    click(ptBR.nav.settings)
-
-    click(ptBR.sites.newSite)
-    expect(newSiteHeading()).toBeTruthy()
-    expect(screen.getByLabelText<HTMLInputElement>(ptBR.sites.nameLabel).value).toBe('Isca 3')
-    back()
-    expect(settingsHeading()).toBeTruthy()
-    expect(mapShown()).toBe(false)
-
-    click(ptBR.sites.newSite)
-    act(() => geo.emit({ latitude: -27.3, longitude: -49.3, accuracyM: 6 }))
-    click(ptBR.sites.save)
-    expect(await screen.findByRole('heading', { name: ptBR.settings.title })).toBeTruthy()
-    expect(newSiteHeading()).toBeNull()
   })
 
   test('the build version reaches Ajustes', async () => {
@@ -573,18 +646,6 @@ describe('navigation', () => {
       expect(sitePanel()).toBeNull()
     })
 
-    test('leaving by the + (Novo ponto) and coming back by Voltar: no panel', async () => {
-      await renderReady()
-      await openPanel()
-
-      click(ptBR.sites.newSite)
-      expect(newSiteHeading()).toBeTruthy()
-      back()
-
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
-      expect(sitePanel()).toBeNull()
-    })
-
     test('a new session: no panel', async () => {
       const { local } = await renderReady()
       await openPanel()
@@ -602,42 +663,27 @@ describe('navigation', () => {
     })
   })
 
-  describe('the compass on/off (slice F4-5)', () => {
+  describe('the compass on/off (slices F4-5 and F5-1)', () => {
     const compass = () => screen.getByRole('button', { name: ptBR.map.compass })
+    const pressed = () => compass().getAttribute('aria-pressed')
 
-    async function turnOn(heading: ReturnType<typeof createFakeHeading>) {
-      fireEvent.click(compass())
+    /** Answers the pending enable() (the one asked when the map opened). */
+    async function answer(heading: ReturnType<typeof createFakeHeading>, permission: HeadingPermission) {
       await act(async () => {
-        heading.answer('granted')
+        heading.answer(permission)
       })
-      expect(compass().getAttribute('aria-pressed')).toBe('true')
       // A heading at once: these tests run on real timers, and on a slow run the 3 s "no
       // compass" timer would turn it off.
-      act(() => heading.emit(244))
+      if (permission === 'granted') act(() => heading.emit(244))
     }
 
-    test('on in the map, to Lista and back to Mapa: still on, listening again, no second enable()', async () => {
-      const { heading } = await renderReady()
-      await openProject()
-      await turnOn(heading)
-      expect(heading.activeCount()).toBe(1)
-
-      click(ptBR.nav.list)
-      await screen.findByText('Isca 2')
-      expect(heading.activeCount()).toBe(0)
-
-      click(ptBR.nav.map)
-      await screen.findByText('Apiário · 2 iscas')
-      act(() => heading.emit(244))
-      expect(compass().getAttribute('aria-pressed')).toBe('true')
-      expect(heading.activeCount()).toBe(1)
-      expect(heading.enable).toHaveBeenCalledOnce()
-    })
-
-    test('a new session: off', async () => {
+    test('a new session starts with the compass on (decision Z2)', async () => {
       const { heading, local } = await renderReady()
       await openProject()
-      await turnOn(heading)
+      expect(pressed()).toBe('true')
+      // Off by the button.
+      click(ptBR.map.compass)
+      expect(pressed()).toBe('false')
 
       // The next session opens on its own last project's map.
       const next = createReadyLocalSession(await populatedStore(PROJECT_ID))
@@ -648,8 +694,80 @@ describe('navigation', () => {
       })
 
       await screen.findByText('Apiário · 2 iscas')
-      expect(compass().getAttribute('aria-pressed')).toBe('false')
+      expect(pressed()).toBe('true')
       expect(heading.activeCount()).toBe(0)
+    })
+
+    test('the tap that opens a project asks for the compass inside it (Z3 (i)); granted: listening, no notice', async () => {
+      const { heading } = await renderReady()
+
+      click('Apiário')
+      // Inside the click, before anything awaited.
+      expect(heading.enable).toHaveBeenCalledOnce()
+      await screen.findByText('Apiário · 2 iscas')
+      await answer(heading, 'granted')
+
+      expect(pressed()).toBe('true')
+      expect(heading.activeCount()).toBe(1)
+      expect(screen.queryByRole('status')).toBeNull()
+    })
+
+    test("the bar's Mapa asks inside the click while the permission is unknown; once answered, not again", async () => {
+      const { heading } = await renderReady()
+      await openProject()
+      // Safari: not a gesture. Still unknown.
+      await answer(heading, 'needsGesture')
+      click(ptBR.nav.list)
+      await screen.findByText('Isca 2')
+
+      click(ptBR.nav.map)
+      expect(heading.enable).toHaveBeenCalledTimes(2)
+      await screen.findByText('Apiário · 2 iscas')
+      await answer(heading, 'granted')
+
+      click(ptBR.nav.list)
+      await screen.findByText('Isca 2')
+      click(ptBR.nav.map)
+      await screen.findByText('Apiário · 2 iscas')
+      act(() => heading.emit(244))
+      expect(heading.enable).toHaveBeenCalledTimes(2)
+      expect(pressed()).toBe('true')
+      expect(heading.activeCount()).toBe(1)
+    })
+
+    test("'denied' turns it off with no notice; off stays off after leaving the map and coming back", async () => {
+      const { heading } = await renderReady()
+      await openProject()
+
+      await answer(heading, 'denied')
+      expect(pressed()).toBe('false')
+      expect(screen.queryByRole('status')).toBeNull()
+
+      click(ptBR.nav.list)
+      await screen.findByText('Isca 2')
+      click(ptBR.nav.map)
+      await screen.findByText('Apiário · 2 iscas')
+      expect(pressed()).toBe('false')
+      expect(heading.enable).toHaveBeenCalledOnce()
+      expect(heading.watch).not.toHaveBeenCalled()
+    })
+
+    test('on in the map, to Lista and back to Mapa: still on, listening again, no second enable()', async () => {
+      const { heading } = await renderReady()
+      await openProject()
+      await answer(heading, 'granted')
+      expect(heading.activeCount()).toBe(1)
+
+      click(ptBR.nav.list)
+      await screen.findByText('Isca 2')
+      expect(heading.activeCount()).toBe(0)
+
+      click(ptBR.nav.map)
+      await screen.findByText('Apiário · 2 iscas')
+      act(() => heading.emit(244))
+      expect(pressed()).toBe('true')
+      expect(heading.activeCount()).toBe(1)
+      expect(heading.enable).toHaveBeenCalledOnce()
     })
   })
 
@@ -928,10 +1046,12 @@ describe('navigation', () => {
     await screen.findByText('Isca 2')
     expect([syncBarShown(), statusShown(), signOutShown()]).toEqual([false, false, false])
 
+    // New site is the map's mode: its only status is the crosshair hint.
     click(ptBR.sites.newSite)
     act(() => geo.emit({ latitude: -27.3, longitude: -49.3, accuracyM: 6 }))
     expect(newSiteHeading()).toBeTruthy()
-    expect([syncBarShown(), statusShown(), signOutShown()]).toEqual([false, false, false])
+    expect([syncBarShown(), signOutShown()]).toEqual([false, false])
+    expect(screen.getByRole('status').textContent).toBe(ptBR.map.aimHint)
   })
 })
 

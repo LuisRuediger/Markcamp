@@ -19,6 +19,11 @@ function asksForPermission(eventClass: object): eventClass is PermissionRequesti
   return 'requestPermission' in eventClass && typeof eventClass.requestPermission === 'function'
 }
 
+/** A DOMException (or any error object) named NotAllowedError: Safari's "not inside a gesture". */
+function isNotAllowed(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'NotAllowedError'
+}
+
 /**
  * The device's compass behind the core port (decision W9 of slice F4-5), from Safari's
  * webkitCompassHeading: degrees clockwise from magnetic north, of the device's top edge
@@ -40,10 +45,13 @@ export function createBrowserHeading(env: HeadingEnvironment): HeadingPort {
       } catch {
         return Promise.resolve<HeadingPermission>('denied')
       }
-      // Safari rejects when called outside a gesture: for the user, the same as a refusal.
+      // Safari rejects with a NotAllowedError when called outside a gesture (decision Z4-b of
+      // slice F5-1): nothing was decided, and the next tap may ask again. Any other rejection,
+      // like the synchronous throw above, is a refusal. Which events Safari counts as a
+      // gesture, and that this is the error it gives, are not yet checked on an iPhone.
       return request.then(
         (answer): HeadingPermission => (answer === 'granted' ? 'granted' : 'denied'),
-        (): HeadingPermission => 'denied',
+        (error: unknown): HeadingPermission => (isNotAllowed(error) ? 'needsGesture' : 'denied'),
       )
     },
 

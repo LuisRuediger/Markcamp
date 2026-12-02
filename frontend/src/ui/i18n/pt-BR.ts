@@ -98,6 +98,8 @@ export const ptBR = {
     panelClose: 'Fechar',
     panelRecent: 'Últimos registros',
     panelHistory: 'Ver histórico completo',
+    // New site with the crosshair (slice F5-1).
+    aimHint: 'Arraste o mapa até o lugar da isca',
     panelRejectionHint:
       'Abra o histórico completo e toque em “Tentar de novo”. Se não resolver, descarte e registre outra vez. Até lá, esta isca fica sem novos registros.',
   },
@@ -135,12 +137,6 @@ export const ptBR = {
     rejectedVoid: (event: string) => `Não foi possível anular: ${event}.`,
     rejectedUnknown: 'Não foi possível salvar um registro desta isca.',
     rejectionHint: 'Toque em “Tentar de novo”. Se não resolver, descarte e registre outra vez.',
-    searching: 'Procurando sinal…',
-    accuracy: (metres: number) => `Precisão: ${metres} m`,
-    noSignal: 'Sem sinal de GPS por enquanto. Continue no lugar.',
-    locationDenied:
-      'Localização negada. No iPhone: Ajustes → Privacidade e Segurança → Serviços de Localização → Sites do Safari. Depois volte e abra esta tela de novo.',
-    locationUnsupported: 'Este aparelho não oferece localização.',
     nameLabel: 'Nome do ponto',
     changeDate: 'alterar data e hora',
     dateLabel: 'Data e hora',

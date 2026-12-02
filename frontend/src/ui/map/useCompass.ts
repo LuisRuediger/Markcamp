@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { headingDelta, trueHeading } from '../../core/heading'
 import type { HeadingPort } from '../../core/ports'
+import type { CompassPermission } from './compassPermission'
 
-// The compass of the map (decisions W4 to W11 of slice F4-5). On/off belongs to App (memory
-// only, like the saved map view); this hook asks for the permission on a tap and listens
-// only while on, the map is mounted, the page is visible and the screen is in portrait.
+// The compass of the map (decisions W4 to W11 of slice F4-5, Z2 to Z5 of slice F5-1). On/off
+// belongs to App (memory only, like the saved map view), and starts on (Z2). This hook asks
+// for the permission on a tap, the compass button's or the first ones on the map (Z3), and
+// listens only while on, the permission is granted, the map is mounted, the page is visible
+// and the screen is in portrait. Its notices come only after a tap on the compass button in
+// this run (Z5): turning on by itself is silent.
 //
 // The heading never goes through React state: deviceorientation fires tens of times a second.
 // It goes to subscribers (the cone), at most once per animation frame and only when it moved
@@ -27,9 +31,15 @@ export interface HeadingSource {
 
 export interface CompassOptions {
   heading: HeadingPort
+  /** One per run of the app, created by App (Z3). */
+  permission: CompassPermission
   /** Kept by App, so it outlives this screen within a run. */
   on: boolean
   onChange(on: boolean): void
+  /** The compass button was tapped in this run (Z5): kept by App, memory only. */
+  tapped: boolean
+  /** Called on every tap of the compass button, before anything else. */
+  onTapped(): void
   onNotice(notice: CompassNotice): void
   /** Magnetic declination at a point, for now. */
   declinationAt(latitude: number, longitude: number): number
@@ -38,7 +48,13 @@ export interface CompassOptions {
 }
 
 export interface Compass {
+  /** The compass button. */
   toggle(): void
+  /**
+   * A tap on the map (Z3 (ii)): asks for the permission while on and still unknown. A refusal
+   * turns the compass off with no notice; "outside a gesture" leaves it for the next tap.
+   */
+  askOnTap(): void
   /** The screen is in landscape: no listening, the rose fades (W11). */
   landscape: boolean
   /** Non-null only while on, listening, in portrait, and after the first delivery. */
@@ -52,19 +68,28 @@ function landscapeQuery(): MediaQueryList | null {
   return typeof window.matchMedia === 'function' ? window.matchMedia(LANDSCAPE_QUERY) : null
 }
 
-export function useCompass({ heading, on, onChange, onNotice, declinationAt, center }: CompassOptions): Compass {
+export function useCompass({
+  heading,
+  permission,
+  on,
+  onChange,
+  tapped,
+  onTapped,
+  onNotice,
+  declinationAt,
+  center,
+}: CompassOptions): Compass {
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible')
   const [landscape, setLandscape] = useState(() => landscapeQuery()?.matches ?? false)
   const [source, setSource] = useState<HeadingSource | null>(null)
-  // An enable() not answered yet: another tap does nothing.
-  const enabling = useRef(false)
+  const allowed = useSyncExternalStore(permission.subscribe, permission.getSnapshot) === 'granted'
   const mounted = useRef(true)
   // The latest callbacks, for code that runs later (the timer, an answer, a listening start).
   // Updated in the first effect, so the effects below always read this render's values.
-  const latest = useRef({ onChange, onNotice, declinationAt, center })
+  const latest = useRef({ onChange, onNotice, declinationAt, center, tapped })
 
   useEffect(() => {
-    latest.current = { onChange, onNotice, declinationAt, center }
+    latest.current = { onChange, onNotice, declinationAt, center, tapped }
   })
 
   useEffect(() => {
@@ -82,13 +107,14 @@ export function useCompass({ heading, on, onChange, onNotice, declinationAt, cen
   }, [])
 
   // Turned to landscape while on, turned on in landscape, or opened in landscape while on.
+  // Only after a tap on the button (Z5): the rose still fades and the cone still goes.
   useEffect(() => {
-    if (on && landscape) latest.current.onNotice('compassLandscape')
+    if (on && landscape && latest.current.tapped) latest.current.onNotice('compassLandscape')
   }, [on, landscape])
 
   // One listening period per run of this effect.
   useEffect(() => {
-    if (!on || !visible || landscape) return
+    if (!on || !allowed || !visible || landscape) return
     // Never with a declination of 0: wait for a later start. The map is created in a child
     // effect, which runs before this one, so this is not expected to happen.
     const middle = latest.current.center()
@@ -116,7 +142,9 @@ export function useCompass({ heading, on, onChange, onNotice, declinationAt, cen
     let noHeading: ReturnType<typeof setTimeout> | null = setTimeout(() => {
       noHeading = null
       if (!active) return
-      latest.current.onNotice('compassMissing')
+      // Off either way; said only after a tap on the button (Z5): on a PC, turned on by
+      // itself, it would say "no compass" on every opening.
+      if (latest.current.tapped) latest.current.onNotice('compassMissing')
       latest.current.onChange(false)
     }, NO_HEADING_MS)
 
@@ -153,22 +181,23 @@ export function useCompass({ heading, on, onChange, onNotice, declinationAt, cen
       if (noHeading !== null) clearTimeout(noHeading)
       setSource(null)
     }
-  }, [heading, on, visible, landscape])
+  }, [heading, on, allowed, visible, landscape])
 
   function toggle() {
-    if (enabling.current) return
+    onTapped()
+    // On → off, even while the permission is still unknown: just off.
     if (on) {
       onChange(false)
       return
     }
-    enabling.current = true
-    // First, with nothing awaited before it: iOS asks only inside the tap. Called on every
-    // off → on; after the first answer iOS repeats it at once, without asking.
-    const answer = heading.enable()
-    void answer.then((permission) => {
-      enabling.current = false
+    // Inside the tap, with nothing awaited before it: iOS asks only there. Called on every
+    // off → on; after the first answer iOS repeats it at once, without asking. null: an
+    // answer is still pending, and this tap does nothing.
+    const answer = permission.request()
+    if (answer === null) return
+    void answer.then((result) => {
       if (!mounted.current) return
-      switch (permission) {
+      switch (result) {
         case 'granted':
           latest.current.onChange(true)
           return
@@ -178,9 +207,23 @@ export function useCompass({ heading, on, onChange, onNotice, declinationAt, cen
         case 'unsupported':
           latest.current.onNotice('compassMissing')
           return
+        case 'needsGesture':
+          // Not an answer: the next tap asks again.
+          return
       }
     })
   }
 
-  return { toggle, landscape, source }
+  function askOnTap() {
+    if (!on || permission.getSnapshot() !== 'unknown') return
+    const answer = permission.request()
+    if (answer === null) return
+    void answer.then((result) => {
+      // Not only while mounted: on/off is App's, and "Não permitir" turns it off for the run
+      // even if the map closed meanwhile. No notice: the user did not tap the compass.
+      if (result === 'denied' || result === 'unsupported') latest.current.onChange(false)
+    })
+  }
+
+  return { toggle, askOnTap, landscape, source }
 }

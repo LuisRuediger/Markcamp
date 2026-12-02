@@ -98,8 +98,12 @@ export interface GeolocationPort {
   watch(onReading: (reading: GeoReading) => void, onFailure: (failure: GeoFailure) => void): () => void
 }
 
-/** granted: listening may start. denied: the user refused (iOS keeps the answer for the page's life). unsupported: no compass API on this device. */
-export type HeadingPermission = 'granted' | 'denied' | 'unsupported'
+/**
+ * granted: listening may start. denied: the user refused (iOS keeps the answer for the page's
+ * life). unsupported: no compass API on this device. needsGesture: asked outside a user
+ * gesture; nothing was decided, ask again inside a tap (decision Z4-b of slice F5-1).
+ */
+export type HeadingPermission = 'granted' | 'denied' | 'unsupported' | 'needsGesture'
 
 /** The device's compass (decision W9 of slice F4-5). */
 export interface HeadingPort {

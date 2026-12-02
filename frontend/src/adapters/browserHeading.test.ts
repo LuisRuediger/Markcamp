@@ -50,8 +50,33 @@ describe('enable', () => {
     },
   )
 
-  test("a rejected requestPermission (Safari, outside a gesture): 'denied'", async () => {
-    const requestPermission = vi.fn(() => Promise.reject<string>(new Error('NotAllowedError')))
+  test("a NotAllowedError rejection (Safari, outside a gesture): 'needsGesture'", async () => {
+    const requestPermission = vi.fn(() =>
+      Promise.reject<string>(new DOMException('Requesting device orientation access requires a user gesture', 'NotAllowedError')),
+    )
+    const { env } = fakeWindow({ requestPermission })
+
+    expect(await createBrowserHeading(env).enable()).toBe('needsGesture')
+  })
+
+  test("a rejection with another name: 'denied'", async () => {
+    const requestPermission = vi.fn(() => Promise.reject<string>(new DOMException('Something else', 'SecurityError')))
+    const { env } = fakeWindow({ requestPermission })
+
+    expect(await createBrowserHeading(env).enable()).toBe('denied')
+  })
+
+  test("a rejection that is not an error object: 'denied'", async () => {
+    const requestPermission = vi.fn(() => Promise.reject<string>('NotAllowedError'))
+    const { env } = fakeWindow({ requestPermission })
+
+    expect(await createBrowserHeading(env).enable()).toBe('denied')
+  })
+
+  test("a synchronous throw, even a NotAllowedError: 'denied'", async () => {
+    const requestPermission = vi.fn((): Promise<string> => {
+      throw new DOMException('thrown', 'NotAllowedError')
+    })
     const { env } = fakeWindow({ requestPermission })
 
     expect(await createBrowserHeading(env).enable()).toBe('denied')

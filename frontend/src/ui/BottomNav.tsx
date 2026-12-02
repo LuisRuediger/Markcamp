@@ -8,8 +8,10 @@ import { ptBR } from './i18n/pt-BR'
 // T2 of slice F4-2a): Mapa, Lista, a large + in the middle, Projetos and Ajustes. Mapa and
 // Lista act on the current project, the last one opened. The + does the action of the screen
 // it is on (decision T6-b): on Projetos it opens "Novo projeto", always enabled (the first-use
-// path); everywhere else it opens "Novo ponto" on the current project. The only data it reads
-// is that project's view, for "Novo ponto" (decision K3: a rejected project gets no new sites).
+// path); everywhere else it opens "Novo ponto" on the current project, which is the map of
+// that project in its crosshair mode (decision C3-b of slice F5-1; App decides, and a second
+// + while the mode is open does nothing). The only data it reads is that project's view, for
+// "Novo ponto" (decision K3: a rejected project gets no new sites).
 
 export type NavTab = 'map' | 'list' | 'projects' | 'settings'
 
@@ -21,7 +23,7 @@ export interface BottomNavProps {
   onList: () => void
   onProjects: () => void
   onSettings: () => void
-  /** The + on Mapa, Lista and Ajustes: "Isca N", computed from the current project's sites at the tap. */
+  /** The + on Mapa, Lista and Ajustes: "Isca N", computed from the current project's sites at the tap; it opens the New site mode of the map. */
   onNewSite: (suggestedName: string) => void
   /** The + on Projetos. */
   onNewProject: () => void

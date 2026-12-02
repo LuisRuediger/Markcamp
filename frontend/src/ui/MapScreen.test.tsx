@@ -1,17 +1,19 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useImperativeHandle, useState } from 'react'
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { RecordableType } from '../core/baitSiteRules'
 import type { BaitSiteEventType } from '../core/baitSiteStateMachine'
 import { createFakeLocalStore } from '../core/fakeLocalStore'
 import { trueHeading } from '../core/heading'
 import { toHistoryInstant, type HistoryInstant } from '../core/historyOrder'
+import type { LocalCommands } from '../core/localCommands'
 import { createProjectViewCache } from '../core/localMerge'
 import type { LocalBaitSite, LocalEvent, LocalStore } from '../core/localStore'
 import type { GeoReading, HeadingPermission } from '../core/ports'
 import { createFakeGeolocation } from './fakeGeolocation'
 import { createFakeHeading } from './fakeHeading'
 import { ptBR } from './i18n/pt-BR'
+import { createCompassPermission } from './map/compassPermission'
 import { declinationDeg } from './map/declination'
 import type { LeafletMapHandle, LeafletMapProps } from './map/LeafletMap'
 import { MAP_ITEM_ATTRIBUTE } from './map/mapGroups'
@@ -20,14 +22,20 @@ import MapScreen from './MapScreen'
 
 // jsdom cannot draw a map, and LeafletMap.test.tsx covers the real one: here it is a double
 // that shows one button per marker and one per stack (slices F4-6 and F4-7, each carrying the
-// map item attribute like the real ones), records the props it gets (openSite included) and
-// hands a fake handle to the ref (slice F4-3), with reveal and focusItem spies. The only module
-// mock of slice F4-1. Its centre is Blumenau (slice F4-5).
+// map item attribute like the real ones), records the props it gets (openSite and
+// itemsInteractive included) and hands a fake handle to the ref (slice F4-3), with reveal,
+// focusItem, pointAt and placeAt spies. Its container has the real one's class, leaflet-map.
+// The only module mock of slice F4-1. Its centre is Blumenau (slice F4-5); pointAt always
+// answers AIMED (slice F5-1). Its buttons call onSelect even when itemsInteractive is false:
+// the real map's refusal is LeafletMap.test.tsx's to check, the screen's own guard is this one's.
+const AIMED = vi.hoisted(() => ({ latitude: -27.2468, longitude: -49.1357 }))
 const leafletMap = vi.hoisted(() => vi.fn<(props: LeafletMapProps) => void>())
 const handle = vi.hoisted(() => ({
   centerOn: vi.fn<LeafletMapHandle['centerOn']>(),
   touchedByUser: vi.fn<LeafletMapHandle['touchedByUser']>(() => false),
   center: vi.fn<LeafletMapHandle['center']>(() => ({ latitude: -26.92, longitude: -49.07 })),
+  pointAt: vi.fn<LeafletMapHandle['pointAt']>(() => AIMED),
+  placeAt: vi.fn<LeafletMapHandle['placeAt']>(),
   focusItem: vi.fn<LeafletMapHandle['focusItem']>(),
   reveal: vi.fn<LeafletMapHandle['reveal']>(),
 }))
@@ -37,7 +45,7 @@ vi.mock('./map/LeafletMap', () => ({
     leafletMap(props)
     useImperativeHandle(props.ref, () => handle, [])
     return (
-      <div data-testid="map">
+      <div data-testid="map" className="leaflet-map">
         {props.markers.map((marker) => (
           <button key={marker.id} type="button" {...{ [MAP_ITEM_ATTRIBUTE]: '' }} onClick={() => props.onSelect(marker.id)}>
             {marker.label}
@@ -88,15 +96,25 @@ async function project(store: LocalStore, sites: LocalBaitSite[]) {
   await store.replaceProjectSnapshot(P, { baitSites: sites, events: sites.map((s) => installed(s.id)), species: [] })
 }
 
+interface SetupOptions {
+  /** App's compass on/off at start: on, as App starts it (decision Z2 of slice F5-1). */
+  compassOn?: boolean
+  /** The New site mode open at mount, with this suggested name (slice F5-1). */
+  newSite?: string | null
+}
+
 async function setup(
   prepare: (store: LocalStore) => Promise<void> = async () => {},
   savedView: MapView | null = null,
   openSiteAtStart: string | null = null,
+  { compassOn: compassOnAtStart = true, newSite: newSiteAtStart = null }: SetupOptions = {},
 ) {
   leafletMap.mockClear()
   handle.centerOn.mockClear()
   handle.focusItem.mockClear()
   handle.reveal.mockClear()
+  handle.placeAt.mockClear()
+  handle.pointAt.mockClear()
   handle.touchedByUser.mockReset()
   handle.touchedByUser.mockReturnValue(false)
   const store = createFakeLocalStore()
@@ -105,13 +123,25 @@ async function setup(
   const onRecord = vi.fn<(baitSiteId: string, type: RecordableType) => void>()
   const onOpenHistory = vi.fn<(baitSiteId: string) => void>()
   const onViewChange = vi.fn<(view: MapView) => void>()
+  const onNewSiteClose = vi.fn<() => void>()
+  const createBaitSite = vi.fn<LocalCommands['createBaitSite']>(async () => 'queued')
   const geo = createFakeGeolocation()
   const heading = createFakeHeading()
+  const compassPermission = createCompassPermission(heading.port)
   const view = createProjectViewCache(store)(P)
-  // The compass's on/off and the open site belong to App: here states, as App's.
+  const controls: { openNewSite: (suggestedName: string) => void } = { openNewSite: () => {} }
+  // The compass's on/off and tap, the open site and the New site mode belong to App: here
+  // states, as App's.
   function Harness() {
-    const [compassOn, setCompassOn] = useState(false)
+    const [compassOn, setCompassOn] = useState(compassOnAtStart)
+    const [compassTapped, setCompassTapped] = useState(false)
     const [openSiteId, setOpenSiteId] = useState(openSiteAtStart)
+    const [newSite, setNewSite] = useState(newSiteAtStart === null ? null : { suggestedName: newSiteAtStart })
+    // As App's +: the mode opens and the site panel closes, in one update.
+    controls.openNewSite = (suggestedName) => {
+      setOpenSiteId(null)
+      setNewSite({ suggestedName })
+    }
     return (
       <MapScreen
         view={view}
@@ -127,13 +157,35 @@ async function setup(
         onOpenHistory={onOpenHistory}
         geolocation={geo.port}
         heading={heading.port}
+        compassPermission={compassPermission}
         compassOn={compassOn}
         onCompassChange={setCompassOn}
+        compassTapped={compassTapped}
+        onCompassTapped={() => setCompassTapped(true)}
+        newSite={newSite}
+        onNewSiteClose={() => {
+          onNewSiteClose()
+          setNewSite(null)
+        }}
+        commands={{ createBaitSite }}
       />
     )
   }
   const result = render(<Harness />)
-  return { store, onOpenSiteChange, onRecord, onOpenHistory, onViewChange, geo, heading, unmount: result.unmount }
+  return {
+    store,
+    onOpenSiteChange,
+    onRecord,
+    onOpenHistory,
+    onViewChange,
+    onNewSiteClose,
+    createBaitSite,
+    geo,
+    heading,
+    compassPermission,
+    openNewSite: (suggestedName: string) => act(() => controls.openNewSite(suggestedName)),
+    unmount: result.unmount,
+  }
 }
 
 test('loading first, then the header: MarkCamp, the project name and its number of sites', async () => {
@@ -363,10 +415,13 @@ describe('the position (slice F4-3)', () => {
   })
 })
 
-describe('the compass (slice F4-5)', () => {
-  /** The map's project with one site, shown, then fake timers (they fake animation frames too). */
-  async function shown() {
-    const rendered = await setup((store) => project(store, [site('s-1', 'Isca 1')]))
+describe('the compass (slices F4-5 and F5-1)', () => {
+  /**
+   * The map's project with one site, shown, then fake timers (they fake animation frames too).
+   * The compass off unless told otherwise: most of these tests turn it on with the button.
+   */
+  async function shown(compassOn = false) {
+    const rendered = await setup((store) => project(store, [site('s-1', 'Isca 1')]), null, null, { compassOn })
     await screen.findByText('Apiário da Serra · 1 isca')
     vi.useFakeTimers()
     return rendered
@@ -375,6 +430,7 @@ describe('the compass (slice F4-5)', () => {
   const compassButton = () => screen.getByRole('button', { name: ptBR.map.compass })
   const lastProps = () => leafletMap.mock.calls.at(-1)?.[0]
   const notice = () => screen.queryByRole('status')
+  const pressed = () => compassButton().getAttribute('aria-pressed')
   const rose = () => {
     const group = compassButton().querySelector('svg > g')
     if (group === null) throw new Error('no rose')
@@ -388,7 +444,7 @@ describe('the compass (slice F4-5)', () => {
     })
   }
 
-  /** On, and one heading delivered. */
+  /** On by the button, and one heading delivered. */
   async function delivering(magneticDeg = 244) {
     const rendered = await shown()
     await tapAndAnswer(rendered, 'granted')
@@ -418,46 +474,142 @@ describe('the compass (slice F4-5)', () => {
     }
   }
 
-  test('a button named "Bússola", not pressed; the rose N up', async () => {
-    await shown()
+  test('on, as App starts it: pressed, the rose N up; no enable() and no listening before a tap', async () => {
+    const rendered = await shown(true)
 
-    expect(compassButton().getAttribute('aria-pressed')).toBe('false')
+    expect(compassButton().getAttribute('aria-label')).toBe('Bússola')
+    expect(pressed()).toBe('true')
     expect(rose().getAttribute('transform')).toBeNull()
+    expect(rendered.heading.enable).not.toHaveBeenCalled()
+    expect(rendered.heading.watch).not.toHaveBeenCalled()
   })
 
-  test('a tap calls enable(); granted: pressed, listening', async () => {
-    const rendered = await shown()
+  describe('the first tap on the map asks (decision Z3 of slice F5-1)', () => {
+    test.each([
+      ['touchend', (element: HTMLElement) => fireEvent.touchEnd(element)],
+      ['click', (element: HTMLElement) => fireEvent.click(element)],
+    ])('a %s on the map, on and unknown: enable() inside it; granted: listening, no notice', async (_name, tap) => {
+      const rendered = await shown(true)
 
+      tap(screen.getByTestId('map'))
+      expect(rendered.heading.enable).toHaveBeenCalledOnce()
+      await act(async () => {
+        rendered.heading.answer('granted')
+      })
+
+      expect(rendered.heading.activeCount()).toBe(1)
+      expect(pressed()).toBe('true')
+      expect(notice()).toBeNull()
+    })
+
+    test('a tap is touchend then click: one enable() while the first is pending', async () => {
+      const rendered = await shown(true)
+
+      fireEvent.touchEnd(screen.getByTestId('map'))
+      fireEvent.click(screen.getByTestId('map'))
+
+      expect(rendered.heading.enable).toHaveBeenCalledOnce()
+    })
+
+    test("'needsGesture' (Safari, not a gesture): nothing; the next tap asks again", async () => {
+      const rendered = await shown(true)
+
+      fireEvent.touchEnd(screen.getByTestId('map'))
+      await act(async () => {
+        rendered.heading.answer('needsGesture')
+      })
+      expect(pressed()).toBe('true')
+      expect(rendered.compassPermission.getSnapshot()).toBe('unknown')
+
+      fireEvent.click(screen.getByTestId('map'))
+      expect(rendered.heading.enable).toHaveBeenCalledTimes(2)
+    })
+
+    test("'denied': off, with no notice; later taps do not ask again", async () => {
+      const rendered = await shown(true)
+
+      fireEvent.click(screen.getByTestId('map'))
+      await act(async () => {
+        rendered.heading.answer('denied')
+      })
+
+      expect(pressed()).toBe('false')
+      expect(notice()).toBeNull()
+      fireEvent.touchEnd(screen.getByTestId('map'))
+      fireEvent.click(screen.getByTestId('map'))
+      expect(rendered.heading.enable).toHaveBeenCalledOnce()
+    })
+
+    test('a tap on the compass button does not ask from the map: on and unknown, it only turns off', async () => {
+      const rendered = await shown(true)
+
+      // On the rose inside the button too: a finger's tap is touchend, then click.
+      fireEvent.touchEnd(rose())
+      fireEvent.click(rose())
+
+      expect(rendered.heading.enable).not.toHaveBeenCalled()
+      expect(pressed()).toBe('false')
+    })
+
+    test('off: a tap on the map does not ask', async () => {
+      const rendered = await shown(false)
+
+      fireEvent.touchEnd(screen.getByTestId('map'))
+      fireEvent.click(screen.getByTestId('map'))
+
+      expect(rendered.heading.enable).not.toHaveBeenCalled()
+    })
+
+    test('turned on by itself (no tap on the button), no heading for 3 s: off, silently (Z5)', async () => {
+      const rendered = await shown(true)
+      fireEvent.click(screen.getByTestId('map'))
+      await act(async () => {
+        rendered.heading.answer('granted')
+      })
+
+      act(() => vi.advanceTimersByTime(3000))
+
+      expect(pressed()).toBe('false')
+      expect(notice()).toBeNull()
+      expect(rendered.heading.activeCount()).toBe(0)
+    })
+  })
+
+  test('off, a tap on the button calls enable() once; granted: pressed, listening', async () => {
+    const rendered = await shown()
+    expect(pressed()).toBe('false')
+
+    fireEvent.touchEnd(compassButton())
     fireEvent.click(compassButton())
     expect(rendered.heading.enable).toHaveBeenCalledOnce()
     await act(async () => {
       rendered.heading.answer('granted')
     })
 
-    expect(compassButton().getAttribute('aria-pressed')).toBe('true')
+    expect(pressed()).toBe('true')
     expect(rendered.heading.activeCount()).toBe(1)
   })
 
   test.each([
     ['denied', ptBR.map.compassDenied],
     ['unsupported', ptBR.map.compassMissing],
-  ] as const)('%s: the notice, and the button stays off', async (permission, text) => {
+  ] as const)('%s after a tap on the button: the notice, and the button stays off', async (permission, text) => {
     const rendered = await shown()
 
     await tapAndAnswer(rendered, permission)
 
     expect(notice()?.textContent).toBe(text)
-    expect(compassButton().getAttribute('aria-pressed')).toBe('false')
+    expect(pressed()).toBe('false')
   })
 
-  test('no heading for 3 s: "Este aparelho não tem bússola." and off again', async () => {
+  test('no heading for 3 s after a tap on the button: "Este aparelho não tem bússola." and off again', async () => {
     const rendered = await shown()
     await tapAndAnswer(rendered, 'granted')
 
     act(() => vi.advanceTimersByTime(3000))
 
     expect(notice()?.textContent).toBe(ptBR.map.compassMissing)
-    expect(compassButton().getAttribute('aria-pressed')).toBe('false')
+    expect(pressed()).toBe('false')
     expect(rendered.heading.activeCount()).toBe(0)
   })
 
@@ -498,7 +650,7 @@ describe('the compass (slice F4-5)', () => {
     expect(notice()?.textContent).toBe(ptBR.map.compassMissing)
   })
 
-  test('landscape while on: "Gire o celular…", the rose faded; back to portrait the notice goes at once', async () => {
+  test('landscape while on, after a tap on the button: "Gire o celular…", the rose faded; back to portrait the notice goes at once', async () => {
     const turn = stubOrientation()
     const rendered = await delivering()
 
@@ -506,7 +658,7 @@ describe('the compass (slice F4-5)', () => {
 
     expect(notice()?.textContent).toBe(ptBR.map.compassLandscape)
     expect(compassButton().classList.contains('map-compass--landscape')).toBe(true)
-    expect(compassButton().getAttribute('aria-pressed')).toBe('true')
+    expect(pressed()).toBe('true')
     expect(lastProps()?.heading).toBeNull()
     expect(rendered.heading.activeCount()).toBe(0)
 
@@ -515,6 +667,22 @@ describe('the compass (slice F4-5)', () => {
     expect(notice()).toBeNull()
     expect(compassButton().classList.contains('map-compass--landscape')).toBe(false)
     expect(rendered.heading.activeCount()).toBe(1)
+  })
+
+  test('landscape while on, the button never tapped (Z5): the rose fades and the cone goes, with no notice', async () => {
+    const turn = stubOrientation()
+    const rendered = await shown(true)
+    fireEvent.click(screen.getByTestId('map'))
+    await act(async () => {
+      rendered.heading.answer('granted')
+    })
+
+    turn('landscape')
+
+    expect(notice()).toBeNull()
+    expect(compassButton().classList.contains('map-compass--landscape')).toBe(true)
+    expect(lastProps()?.heading).toBeNull()
+    expect(rendered.heading.activeCount()).toBe(0)
   })
 
   test('the map gets heading null when off, a source when on and delivering', async () => {
@@ -879,18 +1047,27 @@ describe('the site panel (slice F4-7)', () => {
     expect(lastProps()?.openStack).toBeNull()
   })
 
-  test('a sync that removes the open site: no panel, and onOpenSiteChange(null) once', async () => {
-    const { store, onOpenSiteChange } = await shown()
-    tap(marker('Isca 3'))
+  test('a sync that removes the open site: no panel, onOpenSiteChange(null) once, and no React error', async () => {
+    // Its own spy, not a global one: React reports "Cannot update a component while rendering
+    // a different component" through console.error, so calling onOpenSiteChange(null) while
+    // rendering instead of in the effect fails here (the gap left open by slice F4-7).
+    const consoleError = vi.spyOn(console, 'error')
+    try {
+      const { store, onOpenSiteChange } = await shown()
+      tap(marker('Isca 3'))
 
-    await act(async () => {
-      await project(store, [site('s-1', 'Isca 1'), site('s-2', 'Isca 2')])
-    })
+      await act(async () => {
+        await project(store, [site('s-1', 'Isca 1'), site('s-2', 'Isca 2')])
+      })
 
-    expect(await screen.findByText('Apiário da Serra · 2 iscas')).toBeTruthy()
-    expect(anySitePanel()).toBeNull()
-    expect(onOpenSiteChange.mock.calls).toEqual([['s-3'], [null]])
-    expect(lastProps()?.openSite).toBeNull()
+      expect(await screen.findByText('Apiário da Serra · 2 iscas')).toBeTruthy()
+      expect(anySitePanel()).toBeNull()
+      expect(onOpenSiteChange.mock.calls).toEqual([['s-3'], [null]])
+      expect(lastProps()?.openSite).toBeNull()
+      expect(consoleError).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 
   test('reveal: with the open site\'s key when it opens, and when it switches', async () => {
@@ -1045,5 +1222,296 @@ describe('the site panel content (slice F4-7)', () => {
 
     expect(recentRows(panel)).toEqual([])
     expect(within(panel).getByText(ptBR.sites.emptyHistory)).toBeTruthy()
+  })
+})
+
+describe('New site with the crosshair (slice F5-1)', () => {
+  const HERE: GeoReading = { latitude: -27.3, longitude: -49.3, accuracyM: 8 }
+  const THERE: GeoReading = { latitude: -27.4, longitude: -49.4, accuracyM: 4 }
+  /** The crosshair on a 390-wide, 780-high map, the header card's box 12 + 64: (76 + 780 - 22 - 281) / 2. */
+  const X = 195
+  const Y = 276.5
+
+  // jsdom has no layout: the sizes MapScreen measures the crosshair from.
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(390)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(780)
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockReturnValue(12)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(64)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  /** s-1 and s-2 stacked at one place, s-3 alone about 1 km away. */
+  const SITES = [site('s-1', 'Isca 1'), site('s-2', 'Isca 2'), site('s-3', 'Isca 3', FAR_LONGITUDE)]
+
+  async function shown(options: SetupOptions = {}) {
+    const rendered = await setup((store) => project(store, SITES), null, null, options)
+    await screen.findByRole('button', { name: 'Isca 3, Armada' })
+    return rendered
+  }
+
+  /** The map with the mode open from the start (the + on Lista or Ajustes). */
+  const aiming = () => shown({ newSite: 'Isca 4' })
+
+  const lastProps = () => leafletMap.mock.calls.at(-1)?.[0]
+  const newSitePanel = () => screen.queryByRole('region', { name: ptBR.sites.newSite })
+  const nameInput = () => screen.getByLabelText<HTMLInputElement>(ptBR.sites.nameLabel)
+  const save = () => fireEvent.click(screen.getByRole('button', { name: ptBR.sites.save }))
+  const crosshair = () => document.querySelector<HTMLElement>('.map-aim')
+
+  function tap(element: Element) {
+    fireEvent.pointerDown(element)
+    fireEvent.click(element)
+  }
+
+  test('the mode: the panel with "Isca N" and its title focused, the hint in the header card, the crosshair; the map items not interactive', async () => {
+    await aiming()
+
+    const panel = newSitePanel()
+    expect(panel).not.toBeNull()
+    expect(nameInput().value).toBe('Isca 4')
+    // The title, not the name: on the iPhone the keyboard opens only when the user taps it.
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: ptBR.sites.newSite }))
+    expect(screen.getByText(ptBR.map.aimHint).getAttribute('role')).toBe('status')
+    expect(screen.queryByRole('heading', { name: 'MarkCamp' })).toBeNull()
+    expect(crosshair()?.style.left).toBe(`${X}px`)
+    expect(crosshair()?.style.top).toBe(`${Y}px`)
+    expect(crosshair()?.getAttribute('aria-hidden')).toBe('true')
+    expect(document.querySelector('main')?.classList.contains('map-screen--aiming')).toBe(true)
+    expect(lastProps()?.itemsInteractive).toBe(false)
+  })
+
+  test('an empty project: no "Nenhum ponto ainda…" while aiming', async () => {
+    await setup((store) => project(store, []), null, null, { newSite: 'Isca 1' })
+
+    expect(await screen.findByRole('region', { name: ptBR.sites.newSite })).toBeTruthy()
+    expect(screen.queryByText(ptBR.map.empty)).toBeNull()
+  })
+
+  test('itemsInteractive false while open, true after the X; the header card back to MarkCamp', async () => {
+    const { openNewSite, onNewSiteClose } = await shown()
+    expect(lastProps()?.itemsInteractive).toBe(true)
+    expect(crosshair()).toBeNull()
+
+    openNewSite('Isca 4')
+    expect(lastProps()?.itemsInteractive).toBe(false)
+    expect(crosshair()).not.toBeNull()
+
+    tap(screen.getByRole('button', { name: ptBR.map.panelClose }))
+
+    expect(onNewSiteClose).toHaveBeenCalledOnce()
+    expect(newSitePanel()).toBeNull()
+    expect(crosshair()).toBeNull()
+    expect(lastProps()?.itemsInteractive).toBe(true)
+    expect(screen.getByRole('heading', { name: 'MarkCamp' })).toBeTruthy()
+    expect(screen.queryByText(ptBR.map.aimHint)).toBeNull()
+  })
+
+  test('Escape inside the panel closes it', async () => {
+    const { onNewSiteClose } = await aiming()
+
+    fireEvent.keyDown(nameInput(), { key: 'Escape' })
+
+    expect(onNewSiteClose).toHaveBeenCalledOnce()
+    expect(newSitePanel()).toBeNull()
+  })
+
+  test('opening it closes a stack panel open before', async () => {
+    const { openNewSite } = await shown()
+    tap(screen.getByRole('button', { name: '2 iscas no mesmo ponto' }))
+    expect(screen.getByRole('region', { name: '2 iscas no mesmo ponto' })).toBeTruthy()
+
+    openNewSite('Isca 4')
+
+    expect(screen.queryByRole('region', { name: '2 iscas no mesmo ponto' })).toBeNull()
+    expect(lastProps()?.openStack).toBeNull()
+    expect(newSitePanel()).not.toBeNull()
+  })
+
+  test('opening it closes the site panel (App clears the open site in the same update)', async () => {
+    const { openNewSite } = await shown()
+    tap(screen.getByRole('button', { name: 'Isca 3, Armada' }))
+    expect(screen.getByRole('region', { name: 'Isca 3' })).toBeTruthy()
+
+    openNewSite('Isca 4')
+
+    expect(screen.queryByRole('region', { name: 'Isca 3' })).toBeNull()
+    expect(lastProps()?.openSite).toBeNull()
+  })
+
+  test('a press or a tap on the map, a site or a stack closes nothing and opens nothing', async () => {
+    const { onOpenSiteChange } = await aiming()
+
+    tap(screen.getByTestId('map'))
+    // The double's buttons still call onSelect: the screen's own guard holds.
+    tap(screen.getByRole('button', { name: 'Isca 3, Armada' }))
+    tap(screen.getByRole('button', { name: '2 iscas no mesmo ponto' }))
+
+    expect(onOpenSiteChange).not.toHaveBeenCalled()
+    expect(screen.queryByRole('region', { name: 'Isca 3' })).toBeNull()
+    expect(screen.queryByRole('region', { name: '2 iscas no mesmo ponto' })).toBeNull()
+    expect(newSitePanel()).not.toBeNull()
+  })
+
+  describe('Salvar', () => {
+    test("sends the point under the crosshair, the name as typed and no accuracy, even with a GPS reading; 'queued' closes the mode", async () => {
+      const { geo, createBaitSite, onNewSiteClose } = await aiming()
+      act(() => geo.emit(HERE))
+      handle.pointAt.mockClear()
+
+      fireEvent.change(nameInput(), { target: { value: '  Ipê grande ' } })
+      save()
+
+      expect(handle.pointAt).toHaveBeenCalledExactlyOnceWith(X, Y)
+      expect(createBaitSite).toHaveBeenCalledExactlyOnceWith({
+        projectId: P,
+        name: '  Ipê grande ',
+        latitude: AIMED.latitude,
+        longitude: AIMED.longitude,
+        locationAccuracyM: null,
+        occurredAt: null,
+      })
+      await waitFor(() => expect(onNewSiteClose).toHaveBeenCalledOnce())
+      expect(newSitePanel()).toBeNull()
+      // The map stays where it is: no move after the save.
+      expect(handle.placeAt).toHaveBeenCalledOnce()
+      expect(handle.centerOn).not.toHaveBeenCalled()
+    })
+
+    test.each([
+      ['denied', (geo: ReturnType<typeof createFakeGeolocation>) => act(() => geo.fail('denied'))],
+      ['still searching', () => {}],
+    ])('location %s: Salvar is enabled and saves', async (_name, position) => {
+      const { geo, createBaitSite, onNewSiteClose } = await aiming()
+      position(geo)
+
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: ptBR.sites.save })
+      expect(button.disabled).toBe(false)
+      save()
+
+      expect(createBaitSite).toHaveBeenCalledOnce()
+      expect(createBaitSite.mock.calls[0]?.[0]).toMatchObject({ latitude: AIMED.latitude, longitude: AIMED.longitude, locationAccuracyM: null })
+      await waitFor(() => expect(onNewSiteClose).toHaveBeenCalledOnce())
+    })
+  })
+
+  describe('where the crosshair starts', () => {
+    test('opened with the position known: placeAt(position, 18, crosshair) at once', async () => {
+      const { geo, openNewSite } = await shown()
+      act(() => geo.emit(HERE))
+
+      openNewSite('Isca 4')
+
+      expect(handle.placeAt).toHaveBeenCalledExactlyOnceWith(HERE.latitude, HERE.longitude, 18, X, Y)
+    })
+
+    test('the position comes later: placeAt on the first reading only; no U5-b jump as well', async () => {
+      const { geo } = await aiming()
+      expect(handle.placeAt).not.toHaveBeenCalled()
+
+      act(() => geo.emit(HERE))
+      act(() => geo.emit(THERE))
+
+      expect(handle.placeAt).toHaveBeenCalledExactlyOnceWith(HERE.latitude, HERE.longitude, 18, X, Y)
+      expect(handle.centerOn).not.toHaveBeenCalled()
+    })
+
+    test('a press on the map before the reading: no placeAt, then or later', async () => {
+      const { geo } = await aiming()
+
+      fireEvent.pointerDown(screen.getByTestId('map'))
+      act(() => geo.emit(HERE))
+      act(() => geo.emit(THERE))
+
+      expect(handle.placeAt).not.toHaveBeenCalled()
+    })
+
+    test.each([
+      ['a wheel', (element: HTMLElement) => fireEvent.wheel(element)],
+      ['a key', (element: HTMLElement) => fireEvent.keyDown(element, { key: 'ArrowUp' })],
+    ])('%s on the map before the reading: no placeAt', async (_name, use) => {
+      const { geo } = await aiming()
+
+      use(screen.getByTestId('map'))
+      act(() => geo.emit(HERE))
+
+      expect(handle.placeAt).not.toHaveBeenCalled()
+    })
+
+    test('presses on the panel, the header card and the buttons do not count', async () => {
+      const { geo } = await aiming()
+
+      fireEvent.pointerDown(nameInput())
+      fireEvent.keyDown(nameInput(), { key: 'a' })
+      fireEvent.pointerDown(screen.getByText(ptBR.map.aimHint))
+      fireEvent.pointerDown(screen.getByRole('button', { name: ptBR.map.compass }))
+      act(() => geo.emit(HERE))
+
+      expect(handle.placeAt).toHaveBeenCalledExactlyOnceWith(HERE.latitude, HERE.longitude, 18, X, Y)
+    })
+
+    test('denied: the map stays where it was', async () => {
+      const { geo } = await aiming()
+
+      act(() => geo.fail('denied'))
+
+      expect(handle.placeAt).not.toHaveBeenCalled()
+      expect(handle.centerOn).not.toHaveBeenCalled()
+    })
+
+    test('reopened after closing: the crosshair starts on the position again', async () => {
+      const { geo, openNewSite } = await shown()
+      act(() => geo.emit(HERE))
+      openNewSite('Isca 4')
+      tap(screen.getByRole('button', { name: ptBR.map.panelClose }))
+      act(() => geo.emit(THERE))
+
+      openNewSite('Isca 4')
+
+      expect(handle.placeAt.mock.calls).toEqual([
+        [HERE.latitude, HERE.longitude, 18, X, Y],
+        [THERE.latitude, THERE.longitude, 18, X, Y],
+      ])
+    })
+  })
+
+  describe('the centre button while aiming', () => {
+    test('located: placeAt on the position under the crosshair, not centerOn', async () => {
+      const { geo } = await aiming()
+      act(() => geo.emit(HERE))
+      act(() => geo.emit(THERE))
+      handle.placeAt.mockClear()
+      handle.centerOn.mockClear()
+
+      fireEvent.click(screen.getByRole('button', { name: ptBR.map.center }))
+
+      expect(handle.placeAt).toHaveBeenCalledExactlyOnceWith(THERE.latitude, THERE.longitude, 18, X, Y)
+      expect(handle.centerOn).not.toHaveBeenCalled()
+    })
+
+    test('denied: "Localização bloqueada…", and nothing moves', async () => {
+      const { geo } = await aiming()
+      act(() => geo.fail('denied'))
+
+      fireEvent.click(screen.getByRole('button', { name: ptBR.map.center }))
+
+      expect(screen.getByText(ptBR.map.locationBlocked)).toBeTruthy()
+      expect(handle.placeAt).not.toHaveBeenCalled()
+      expect(handle.centerOn).not.toHaveBeenCalled()
+    })
+  })
+
+  test('a window resize measures the crosshair again', async () => {
+    await aiming()
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400)
+
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+
+    expect(crosshair()?.style.left).toBe('200px')
   })
 })

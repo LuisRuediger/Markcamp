@@ -1,32 +1,78 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type PointerEvent,
+  type SyntheticEvent,
+} from 'react'
 import type { RecordableType } from '../core/baitSiteRules'
+import type { LocalCommands } from '../core/localCommands'
 import type { BaitSiteView, ProjectListEntry, ProjectView } from '../core/localMerge'
 import type { LocalSpecies, Observable } from '../core/localStore'
 import type { GeolocationPort, HeadingPort } from '../core/ports'
 import { ptBR } from './i18n/pt-BR'
 import CompassButton from './map/CompassButton'
+import type { CompassPermission } from './map/compassPermission'
 import { declinationDeg } from './map/declination'
+import { keyboardLift } from './map/keyboardLift'
 import LeafletMap, { type LeafletMapHandle } from './map/LeafletMap'
 import { groupSites, MAP_ITEM_ATTRIBUTE, stackKey } from './map/mapGroups'
 import { mapMarkers, type MapView } from './map/mapMarkers'
+import NewSitePanel from './map/NewSitePanel'
 import SitePanel from './map/SitePanel'
 import StackPanel from './map/StackPanel'
 import { useCompass, type CompassNotice } from './map/useCompass'
 import { usePosition } from './map/usePosition'
 
-// The map of one project, the app's main screen (decision M1-c of slice F4-1). Reads only the
-// project's merged view, like the Project screen; it writes nothing. The bottom bar is not
-// part of it: App puts it under the screens that have it. While it is open (and the page is
-// visible) it watches the device's position, kept in memory only (slice F4-3), and, while the
-// compass is on, the device's heading (slice F4-5). Tapping a site opens its panel over the
-// map (slice F4-7); the open site is App's state, so it survives a trip to Record or Site.
-// Either panel, the site's or a stack's, pans the map when it covers what was tapped (Y7, Y7-b).
+// The map of one project, the app's main screen (decision M1-c of slice F4-1). Reads the
+// project's merged view, like the Project screen. It writes exactly one thing:
+// commands.createBaitSite, from the New site panel (slice F5-1). The bottom bar is not part of
+// it: App puts it under the screens that have it. While it is open (and the page is visible)
+// it watches the device's position, kept in memory only (slice F4-3), and, while the compass
+// is on and allowed, the device's heading (slices F4-5 and F5-1). Tapping a site opens its
+// panel over the map (slice F4-7); the open site is App's state, so it survives a trip to
+// Record or Site. Either panel, the site's or a stack's, pans the map when it covers what was
+// tapped (Y7, Y7-b). New site is a mode of this map (decision C3-b of slice F5-1): a fixed
+// crosshair, the user drags the map under it, and a panel at the bottom saves the point under
+// the crosshair; sites are shown but cannot be tapped meanwhile.
 
 /** How long a notice stays (decisions U6-b of slice F4-3 and W7 of slice F4-5). */
 const NOTICE_MS = 6000
 
 /** One notice at a time, in the same spot; a new one replaces the one shown. */
 type MapNotice = 'locationBlocked' | CompassNotice
+
+/**
+ * The New site panel at rest (date closed, no alert), from the mockup: its bottom offset and
+ * its height. The same values as .new-site-panel's bottom and --aim-panel-height in styles.css.
+ */
+const AIM_PANEL_BOTTOM_PX = 22
+const AIM_PANEL_HEIGHT_PX = 281
+/** The crosshair starts on the user's position at this zoom (slice F5-1). */
+const AIM_ZOOM = 18
+
+/**
+ * Where the crosshair is, in the map screen's pixels: halfway across, and in the middle of the
+ * strip between the header card's bottom and the New site panel's resting top (the 12 px
+ * margins on both sides cancel). From the panel's resting height, never its current box: it
+ * rises with the keyboard and grows when the date opens, and the crosshair must not move.
+ */
+function aimPoint(main: HTMLElement, header: HTMLElement): { x: number; y: number } {
+  return {
+    x: main.clientWidth / 2,
+    y: (header.offsetTop + header.offsetHeight + (main.clientHeight - AIM_PANEL_BOTTOM_PX - AIM_PANEL_HEIGHT_PX)) / 2,
+  }
+}
+
+/** A target inside the Leaflet map itself, not the header card, a button or a panel over it. */
+function onTheMap(target: EventTarget | null): boolean {
+  if (!(target instanceof Node)) return false
+  const element = target instanceof Element ? target : target.parentElement
+  return element !== null && element.closest('.leaflet-map') !== null
+}
 
 const NOTICE_TEXT = {
   locationBlocked: ptBR.map.locationBlocked,
@@ -53,11 +99,22 @@ export interface MapScreenProps {
   onOpenHistory: (baitSiteId: string) => void
   /** Watched while this screen is mounted and the page is visible. */
   geolocation: GeolocationPort
-  /** Listened to while the compass is on, this screen is mounted, the page visible and the screen in portrait. */
+  /** Listened to while the compass is on and allowed, this screen is mounted, the page visible and the screen in portrait. */
   heading: HeadingPort
-  /** Kept by App in memory: back to the map in the same run, it is still on. */
+  /** One per run of the app, created by App (decision Z3 of slice F5-1). */
+  compassPermission: CompassPermission
+  /** Kept by App in memory: back to the map in the same run, it is still on. On at start (Z2). */
   compassOn: boolean
   onCompassChange: (on: boolean) => void
+  /** The compass button was tapped in this run: only then the compass's notices (Z5). */
+  compassTapped: boolean
+  onCompassTapped: () => void
+  /** The New site mode of this map, kept by App (decision C3-b of slice F5-1); null: closed. */
+  newSite: { readonly suggestedName: string } | null
+  /** Closes the mode: the X, Escape, or the site saved. */
+  onNewSiteClose: () => void
+  /** The map's only write, from the New site panel. */
+  commands: Pick<LocalCommands, 'createBaitSite'>
 }
 
 /** The design's logo: a honey hexagon with a location pin. Decorative: "MarkCamp" is next to it. */
@@ -70,6 +127,30 @@ function Logo() {
         fill="var(--color-text)"
       />
       <circle cx="18" cy="15" r="2.4" fill="var(--color-honey)" />
+    </svg>
+  )
+}
+
+/** The New site mode's icon in the header card. Decorative: the hint is next to it. */
+function AimIcon() {
+  return (
+    <svg className="map-header__aim-icon" width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+      <circle cx="14" cy="14" r="8" fill="none" stroke="var(--color-text)" strokeWidth="2" />
+      <path d="M14 1.5v6M14 20.5v6M1.5 14h6M20.5 14h6" stroke="var(--color-text)" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="14" cy="14" r="3" fill="var(--color-honey)" stroke="var(--color-text)" strokeWidth="1.5" />
+    </svg>
+  )
+}
+
+/** The New site crosshair over the map. White under the dark lines: it reads on the light Landscape. */
+function AimCrosshair() {
+  return (
+    <svg width="80" height="80" viewBox="0 0 80 80">
+      <circle cx="40" cy="40" r="22" fill="none" stroke="#fff" strokeWidth="5" />
+      <circle cx="40" cy="40" r="22" fill="none" stroke="var(--color-text)" strokeWidth="2" strokeDasharray="5 4" />
+      <path d="M40 4v20M40 56v20M4 40h20M56 40h20" stroke="#fff" strokeWidth="6" strokeLinecap="round" />
+      <path d="M40 4v20M40 56v20M4 40h20M56 40h20" stroke="var(--color-text)" strokeWidth="2.5" strokeLinecap="round" />
+      <circle cx="40" cy="40" r="7" fill="var(--color-honey)" stroke="var(--color-text)" strokeWidth="2.5" />
     </svg>
   )
 }
@@ -108,8 +189,14 @@ function ProjectMap({
   savedView,
   geolocation,
   heading,
+  compassPermission,
   compassOn,
   onCompassChange,
+  compassTapped,
+  onCompassTapped,
+  newSite,
+  onNewSiteClose,
+  commands,
   onViewChange,
   openSiteId,
   onOpenSiteChange,
@@ -123,6 +210,11 @@ function ProjectMap({
   // The same object until the next usable reading: the map moves the dot only then.
   const reading = position.status === 'located' ? position.reading : null
   const mapRef = useRef<LeafletMapHandle>(null)
+  const mainRef = useRef<HTMLElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
+  // The New site mode (slice F5-1): while it is open, the crosshair, the panel, and sites that
+  // cannot be tapped.
+  const aiming = newSite !== null
 
   // The map opens on the position (decision U5-b of slice F4-3): once per mount, on the first
   // reading, only if the map started with no saved view and the user has not moved it yet.
@@ -130,13 +222,78 @@ function ProjectMap({
   // so coming back to this map later keeps that view and never jumps.
   const [startedWithoutView] = useState(savedView === null)
   const firstReadingSeen = useRef(false)
+  // While aiming, the crosshair's own start (below) takes that reading instead.
   useEffect(() => {
     if (reading === null || firstReadingSeen.current) return
     firstReadingSeen.current = true
     const map = mapRef.current
-    if (!startedWithoutView || map === null || map.touchedByUser()) return
+    if (aiming || !startedWithoutView || map === null || map.touchedByUser()) return
     map.centerOn(reading.latitude, reading.longitude)
-  }, [reading, startedWithoutView])
+  }, [reading, startedWithoutView, aiming])
+
+  // The crosshair's place, measured when the mode opens and on every window resize; kept in
+  // state so the crosshair renders there. A layout effect: measured before the first paint.
+  const [aim, setAim] = useState<{ x: number; y: number } | null>(null)
+  useLayoutEffect(() => {
+    if (!aiming) return
+    const measure = () => {
+      const main = mainRef.current
+      const header = headerRef.current
+      if (main !== null && header !== null) setAim(aimPoint(main, header))
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [aiming])
+
+  // The mode starts with the user's position under the crosshair, at zoom 18: at once when it
+  // is known, else on the first reading after the mode opened, unless the user pressed,
+  // scrolled or used a key on the map meanwhile (they are aiming by hand). Denied or
+  // unsupported: no reading ever comes, and the map stays where it was.
+  const aimWaiting = useRef(false)
+  const wasAiming = useRef(false)
+  const mapUsedWhileAiming = useRef(false)
+  useEffect(() => {
+    if (!aiming) {
+      wasAiming.current = false
+      aimWaiting.current = false
+      return
+    }
+    if (!wasAiming.current) {
+      wasAiming.current = true
+      aimWaiting.current = true
+      mapUsedWhileAiming.current = false
+    }
+    if (!aimWaiting.current || reading === null) return
+    aimWaiting.current = false
+    const main = mainRef.current
+    const header = headerRef.current
+    if (mapUsedWhileAiming.current || main === null || header === null) return
+    const point = aimPoint(main, header)
+    mapRef.current?.placeAt(reading.latitude, reading.longitude, AIM_ZOOM, point.x, point.y)
+  }, [aiming, reading])
+
+  // The iOS keyboard (slice F5-1): iOS does not shrink the page when it opens, the visual
+  // viewport does. While aiming, the panel, the centre button, a notice and Leaflet's bottom
+  // controls rise by --keyboard-lift (styles.css); the map and the crosshair never move. Set
+  // on the element, not in React state: it changes on every frame of the keyboard's animation.
+  useEffect(() => {
+    const main = mainRef.current
+    const viewport = window.visualViewport ?? null
+    if (!aiming || main === null || viewport === null) return
+    const apply = () => {
+      const lift = keyboardLift(main.getBoundingClientRect().bottom, viewport.offsetTop + viewport.height)
+      main.style.setProperty('--keyboard-lift', `${lift}px`)
+    }
+    apply()
+    viewport.addEventListener('resize', apply)
+    viewport.addEventListener('scroll', apply)
+    return () => {
+      viewport.removeEventListener('resize', apply)
+      viewport.removeEventListener('scroll', apply)
+      main.style.removeProperty('--keyboard-lift')
+    }
+  }, [aiming])
 
   // The notices: "location blocked" only after a tap on the centre button, the compass ones
   // from the compass. Each for 6 s or until the next press on the screen outside the centre
@@ -162,8 +319,11 @@ function ProjectMap({
 
   const compass = useCompass({
     heading,
+    permission: compassPermission,
     on: compassOn,
     onChange: onCompassChange,
+    tapped: compassTapped,
+    onTapped: onCompassTapped,
     onNotice: showNotice,
     declinationAt: (latitude, longitude) => declinationDeg(latitude, longitude, new Date()),
     center: () => mapRef.current?.center() ?? null,
@@ -185,13 +345,15 @@ function ProjectMap({
   const openSites = openIds === null ? [] : baitSites.filter((site) => openIds.includes(site.id))
   const openKey = openIds === null ? null : stackKey(openIds)
   const panelRef = useRef<HTMLElement>(null)
-  // A sync left fewer than two of them: the panel closes. Adjusted while rendering, like the
-  // landscape notice above, not in an effect.
-  if (openIds !== null && openSites.length < 2) setOpenIds(null)
+  // A sync left fewer than two of them, or the New site mode opened: the panel closes.
+  // Adjusted while rendering, like the landscape notice above, not in an effect.
+  if (openIds !== null && (aiming || openSites.length < 2)) setOpenIds(null)
 
   // The open site's panel (slice F4-7): the site among the current ones. Its element on the map
   // is its marker, or the stack it is in. One panel at a time: opening either closes the other.
-  const openSite = openSiteId === null ? undefined : baitSites.find((candidate) => candidate.id === openSiteId)
+  // While aiming, none (App closes it when the mode opens; this keeps it closed).
+  const foundSite = openSiteId === null ? undefined : baitSites.find((candidate) => candidate.id === openSiteId)
+  const openSite = aiming ? undefined : foundSite
   const openSiteKey =
     openSite === undefined
       ? null
@@ -199,15 +361,13 @@ function ProjectMap({
         ? openSite.id
         : (stacks.find((stack) => stack.ids.includes(openSite.id))?.key ?? null)
   const sitePanelRef = useRef<HTMLElement>(null)
-  const mainRef = useRef<HTMLElement>(null)
-  const headerRef = useRef<HTMLElement>(null)
 
   // A sync removed the open site: no panel, and App forgets it. In an effect, not while
   // rendering: the open site is App's state, and a component must not update another one
   // while rendering.
   useEffect(() => {
-    if (openSiteId !== null && openSite === undefined) onOpenSiteChange(null)
-  }, [openSiteId, openSite, onOpenSiteChange])
+    if (openSiteId !== null && foundSite === undefined) onOpenSiteChange(null)
+  }, [openSiteId, foundSite, onOpenSiteChange])
 
   // The panel opened, switched site, or was there on mount (back from Record or Site): if it
   // covers its site, the map pans just enough to show it between the header card and the panel
@@ -246,12 +406,15 @@ function ProjectMap({
   }, [shownStackKey])
 
   function handleSelectSite(id: string) {
+    // While aiming, sites cannot be tapped (LeafletMap already ignores them).
+    if (aiming) return
     // The open site again closes its panel; another site switches to it.
     setOpenIds(null)
     onOpenSiteChange(id === openSiteId ? null : id)
   }
 
   function handleSelectStack(ids: readonly string[]) {
+    if (aiming) return
     // The open stack again closes it; another stack switches to it.
     const next = openKey !== null && openKey === stackKey(ids) ? null : ids
     setOpenIds(next)
@@ -279,6 +442,9 @@ function ProjectMap({
   // Capture: Leaflet may stop a press from bubbling, never from being captured.
   function handlePointerDownCapture(event: PointerEvent) {
     const target = event.target
+    // While aiming, a press on the map is how the user aims: no panel is open to close, and it
+    // stops the crosshair from jumping to a position that comes later.
+    if (aiming) noteAimingUse(target)
     // A press outside the open panel closes it, unless it is on a map item (a site or a
     // stack): that one is left to the item's click, which closes the panel (the same item),
     // switches (another one) or opens the other kind of panel.
@@ -298,9 +464,31 @@ function ProjectMap({
     setNotice(null)
   }
 
+  /** A press, wheel or key on the map itself while aiming. */
+  function noteAimingUse(target: EventTarget | null) {
+    if (onTheMap(target)) mapUsedWhileAiming.current = true
+  }
+
+  // Z3 (ii): a tap anywhere on the screen asks for the compass while it is on and the
+  // permission unknown. Both touchend and click: which one Safari counts as a gesture is not
+  // checked yet. Not on the compass button: its own click decides (asking here, then that click
+  // turning it off, would be wrong).
+  function handleTapCapture(event: SyntheticEvent) {
+    const target = event.target
+    if (target instanceof Node && compassButton.current?.contains(target) === true) return
+    compass.askOnTap()
+  }
+
   function handleCenter() {
     switch (position.status) {
       case 'located':
+        // While aiming, the crosshair goes to the user, not the map's centre.
+        if (aiming) {
+          if (aim !== null) {
+            mapRef.current?.placeAt(position.reading.latitude, position.reading.longitude, AIM_ZOOM, aim.x, aim.y)
+          }
+          return
+        }
         mapRef.current?.centerOn(position.reading.latitude, position.reading.longitude)
         return
       case 'denied':
@@ -314,7 +502,19 @@ function ProjectMap({
   }
 
   return (
-    <main ref={mainRef} className="map-screen" onPointerDownCapture={handlePointerDownCapture}>
+    <main
+      ref={mainRef}
+      className={aiming ? 'map-screen map-screen--aiming' : 'map-screen'}
+      onPointerDownCapture={handlePointerDownCapture}
+      onWheelCapture={(event) => {
+        if (aiming) noteAimingUse(event.target)
+      }}
+      onKeyDownCapture={(event) => {
+        if (aiming) noteAimingUse(event.target)
+      }}
+      onTouchEndCapture={handleTapCapture}
+      onClickCapture={handleTapCapture}
+    >
       <LeafletMap
         ref={mapRef}
         markers={markers}
@@ -325,18 +525,36 @@ function ProjectMap({
         startView={savedView}
         onSelect={handleSelectSite}
         onSelectStack={handleSelectStack}
+        itemsInteractive={!aiming}
         onViewChange={onViewChange}
         position={reading}
         heading={compass.source}
       />
-      <header ref={headerRef} className="map-header">
-        <Logo />
-        <div className="map-header__text">
-          <h1 className="map-header__title">{ptBR.appTitle}</h1>
-          <p className="map-header__project">
-            {project.name} · {ptBR.map.siteCount(baitSites.length)}
-          </p>
+      {/* Before the header in the page: the header, the buttons and the panel draw over it. */}
+      {aiming && aim !== null && (
+        <div className="map-aim" style={{ left: aim.x, top: aim.y }} aria-hidden="true">
+          <AimCrosshair />
         </div>
+      )}
+      <header ref={headerRef} className={aiming ? 'map-header map-header--aiming' : 'map-header'}>
+        {aiming ? (
+          <>
+            <AimIcon />
+            <p role="status" className="map-header__hint">
+              {ptBR.map.aimHint}
+            </p>
+          </>
+        ) : (
+          <>
+            <Logo />
+            <div className="map-header__text">
+              <h1 className="map-header__title">{ptBR.appTitle}</h1>
+              <p className="map-header__project">
+                {project.name} · {ptBR.map.siteCount(baitSites.length)}
+              </p>
+            </div>
+          </>
+        )}
       </header>
       <CompassButton
         buttonRef={compassButton}
@@ -344,7 +562,7 @@ function ProjectMap({
         landscape={landscape}
         onToggle={compass.toggle}
       />
-      {baitSites.length === 0 && <p className="map-empty">{ptBR.map.empty}</p>}
+      {!aiming && baitSites.length === 0 && <p className="map-empty">{ptBR.map.empty}</p>}
       {/* No GPS on this device: no button at all. */}
       {position.status !== 'unsupported' && (
         <button
@@ -375,6 +593,16 @@ function ProjectMap({
           onClose={closeSitePanel}
           onRecord={(type) => onRecord(openSite.id, type)}
           onOpenHistory={() => onOpenHistory(openSite.id)}
+        />
+      )}
+      {newSite !== null && (
+        <NewSitePanel
+          projectId={project.id}
+          suggestedName={newSite.suggestedName}
+          commands={commands}
+          pointAt={() => (aim === null ? null : (mapRef.current?.pointAt(aim.x, aim.y) ?? null))}
+          onClose={onNewSiteClose}
+          onSaved={onNewSiteClose}
         />
       )}
       {notice !== null && (

@@ -140,9 +140,11 @@ interface MarkerEntry {
 /**
  * The icon's element gets the accessible name, its state, the map item attribute and the
  * keyboard handler again after every setIcon: Leaflet may give it a new element (it reuses the
- * old div for a divIcon, and then the same listener is not added twice).
+ * old div for a divIcon, and then the same listener is not added twice). Not interactive
+ * (slice F5-1, while the New site crosshair is open): out of the tab order, and presses go
+ * through it to the map, so a drag that starts on it drags the map.
  */
-function decorate(entry: MarkerEntry) {
+function decorate(entry: MarkerEntry, interactive: boolean) {
   const element = entry.marker.getElement()
   if (element === undefined) return
   const { label, expanded } = entry.current
@@ -150,6 +152,8 @@ function decorate(entry: MarkerEntry) {
   element.setAttribute('aria-expanded', String(expanded))
   element.setAttribute(MAP_ITEM_ATTRIBUTE, '')
   element.addEventListener('keydown', entry.onKeyDown)
+  element.tabIndex = interactive ? 0 : -1
+  element.style.pointerEvents = interactive ? '' : 'none'
 }
 
 /**
@@ -207,6 +211,14 @@ export interface LeafletMapHandle {
   center(): { latitude: number; longitude: number } | null
   /** Focuses a site's or a stack's element by its key; nothing when it is not on the map (slice F4-6). */
   focusItem(key: string): void
+  /** The map point at a container point (x, y); null before the map exists (slice F5-1). */
+  pointAt(x: number, y: number): { latitude: number; longitude: number } | null
+  /**
+   * Sets the view so the point lands at container point (x, y), at this zoom clamped to the
+   * map's maximum (slice F5-1: the New site crosshair is not at the map's centre). Reported
+   * by onViewChange like any move.
+   */
+  placeAt(latitude: number, longitude: number, zoom: number, x: number, y: number): void
   /**
    * Pans the map vertically, without zooming, so the item with this key (a site's id or a
    * stack's key) is in the middle of the strip left between `insets.top` and `insets.bottom`
@@ -237,6 +249,12 @@ export interface LeafletMapProps {
   onSelect: (id: string) => void
   /** A stack's click, Enter or Space, with its members' ids; never onSelect. */
   onSelectStack: (ids: readonly string[]) => void
+  /**
+   * false (slice F5-1, the New site crosshair): sites and stacks are drawn but do nothing on
+   * click, Enter or Space, are out of the tab order and let presses through to the map. The
+   * same elements either way: never rebuilt for this. Default true.
+   */
+  itemsInteractive?: boolean
   /** After every move or zoom after the starting view: the user's, and centerOn's. */
   onViewChange: (view: MapView) => void
   /** The device's position, drawn as a dot with its accuracy circle; null draws nothing. */
@@ -255,6 +273,7 @@ function LeafletMap({
   startView,
   onSelect,
   onSelectStack,
+  itemsInteractive = true,
   onViewChange,
   position,
   heading,
@@ -268,10 +287,10 @@ function LeafletMap({
   const touchedRef = useRef(false)
   // The latest props, for code that runs inside Leaflet's handlers or only at creation.
   // Updated in the first effect, so the effects below always read this render's values.
-  const latest = useRef({ markers, stacks, startView, onSelect, onSelectStack, onViewChange })
+  const latest = useRef({ markers, stacks, startView, onSelect, onSelectStack, onViewChange, itemsInteractive })
 
   useEffect(() => {
-    latest.current = { markers, stacks, startView, onSelect, onSelectStack, onViewChange }
+    latest.current = { markers, stacks, startView, onSelect, onSelectStack, onViewChange, itemsInteractive }
   })
 
   // The map: created once (per key), removed on unmount. Under StrictMode, dev runs this
@@ -366,6 +385,21 @@ function LeafletMap({
         const middle = map.getCenter()
         return { latitude: middle.lat, longitude: middle.lng }
       },
+      pointAt(x, y) {
+        const map = mapRef.current
+        if (map === null) return null
+        const point = map.containerPointToLatLng([x, y])
+        return { latitude: point.lat, longitude: point.lng }
+      },
+      placeAt(latitude, longitude, zoom, x, y) {
+        const map = mapRef.current
+        if (map === null) return
+        const z = Math.min(zoom, map.getMaxZoom())
+        const size = map.getSize()
+        // The centre is the point moved back by (x, y)'s offset from the container's middle.
+        const offset = L.point(x - size.x / 2, y - size.y / 2)
+        map.setView(map.unproject(map.project([latitude, longitude], z).subtract(offset), z), z)
+      },
       focusItem(key) {
         entriesRef.current.get(key)?.marker.getElement()?.focus()
       },
@@ -436,6 +470,7 @@ function LeafletMap({
           marker,
           current: next,
           onKeyDown: (event) => {
+            if (!latest.current.itemsInteractive) return
             // Leaflet 1.9.4 makes the icon focusable (role="button") but does not turn these
             // keys into a click.
             if (event.key === 'Enter' || event.key === ' ') {
@@ -444,10 +479,12 @@ function LeafletMap({
             }
           },
         }
-        marker.on('click', () => created.current.select())
+        marker.on('click', () => {
+          if (latest.current.itemsInteractive) created.current.select()
+        })
         marker.addTo(map)
         entries.set(next.key, created)
-        decorate(created)
+        decorate(created, latest.current.itemsInteractive)
         continue
       }
       const previous = entry.current
@@ -458,7 +495,7 @@ function LeafletMap({
       if (previous.zIndexOffset !== next.zIndexOffset) entry.marker.setZIndexOffset(next.zIndexOffset)
       if (previous.look !== next.look || previous.label !== next.label || previous.expanded !== next.expanded) {
         entry.marker.setIcon(next.icon())
-        decorate(entry)
+        decorate(entry, latest.current.itemsInteractive)
       }
     }
 
@@ -469,6 +506,12 @@ function LeafletMap({
     }
     // tileApiKey: a new key recreates the map (above), and the new map starts with no marker.
   }, [markers, stacks, openStack, openSite, tileApiKey])
+
+  // Interactive or not: the same elements, decorated again (the sync above decorates new ones
+  // and new icons with the current value).
+  useEffect(() => {
+    for (const entry of entriesRef.current.values()) decorate(entry, itemsInteractive)
+  }, [itemsInteractive])
 
   // The position: created on the first one, moved on the next ones, removed on null.
   useEffect(() => {
