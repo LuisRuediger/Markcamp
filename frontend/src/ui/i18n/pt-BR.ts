@@ -103,6 +103,8 @@ export const ptBR = {
       'Toque em “Tentar de novo”. Se não resolver, descarte e registre outra vez. Até lá, esta isca fica sem novos registros.',
     // The X of the site panel while it shows the full history (slice F5-2a): back to the compact panel.
     closeHistory: 'Fechar histórico',
+    // A tap on another site or a stack while the site panel's form is open (BB2-b of slice F5-2b).
+    finishRecord: 'Salve ou cancele o registro para abrir outra isca.',
   },
   sites: {
     loading: 'Carregando pontos…',
@@ -143,8 +145,6 @@ export const ptBR = {
     save: 'Salvar',
     saveFailed: 'Não foi possível salvar no aparelho. Tente de novo',
     dateOutOfRange: 'A data precisa estar entre 2000 e agora.',
-    loadingSite: 'Carregando ponto…',
-    siteNotFound: 'Ponto não encontrado',
     recordHeading: 'Registrar',
     historyHeading: 'Histórico',
     emptyHistory: 'Nenhum registro',
@@ -160,7 +160,15 @@ export const ptBR = {
     speciesLabel: 'Espécie',
     speciesUnknown: 'Ainda não sei',
     speciesOption: (commonName: string, scientificName: string) => `${commonName} (${scientificName})`,
+    // The plain refusal: no reason to give (decision DD3 of slice F5-2b; checkNewEvent's reason null).
     invalidSequence: 'Este registro não é possível nesta data. Confira a data ou apague antes o registro que impede.',
+    // The reasons of a refused date (DD3), each from checkNewEvent's SequenceReason.
+    invalidBeforeInstallation: (dayMonthTime: string) =>
+      `A isca foi instalada em ${dayMonthTime}. Escolha uma data depois disso.`,
+    invalidStatusAtDate: (status: string, dayMonthTime: string) =>
+      `Status da isca nessa data: ${status} (desde ${dayMonthTime}). Escolha outra data.`,
+    invalidBreaksLater: (event: string) =>
+      `Com essa data, um registro seguinte deixaria de ser possível: ${event}. Escolha outra data ou apague antes esse registro.`,
     // The trash button's accessible name (decision AA10 of slice F5-2a): inside it is still a void.
     voidAction: 'Apagar registro',
     confirmVoid: 'Apagar registro',

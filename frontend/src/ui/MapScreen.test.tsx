@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useImperativeHandle, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import type { RecordableType } from '../core/baitSiteRules'
 import type { BaitSiteEventType } from '../core/baitSiteStateMachine'
 import { createFakeLocalStore } from '../core/fakeLocalStore'
 import { trueHeading } from '../core/heading'
@@ -125,7 +124,6 @@ async function setup(
   const store = createFakeLocalStore()
   await prepare(store)
   const onOpenSiteChange = vi.fn<(baitSiteId: string | null) => void>()
-  const onRecord = vi.fn<(baitSiteId: string, type: RecordableType) => void>()
   const onOpenSiteShown = vi.fn<() => void>()
   const onViewChange = vi.fn<(view: MapView) => void>()
   const onNewSiteClose = vi.fn<() => void>()
@@ -168,7 +166,6 @@ async function setup(
           onOpenSiteShown()
           setFromList(false)
         }}
-        onRecord={onRecord}
         geolocation={geo.port}
         heading={heading.port}
         compassPermission={compassPermission}
@@ -190,7 +187,6 @@ async function setup(
   return {
     store,
     onOpenSiteChange,
-    onRecord,
     onOpenSiteShown,
     onViewChange,
     onNewSiteClose,
@@ -975,6 +971,8 @@ describe('the site panel (slice F4-7)', () => {
   const lastProps = () => leafletMap.mock.calls.at(-1)?.[0]
   const sitePanel = (name: string) => screen.queryByRole('region', { name })
   const anySitePanel = () => document.querySelector('.site-panel')
+  /** The site panel's form for an inspection (slice F5-2b): its title names the panel. */
+  const formPanel = () => screen.getByRole('region', { name: ptBR.sites.recordTitles.INSPECTED })
   const marker = (name: string) => screen.getByRole('button', { name: `${name}, Armada` })
   const stackButton = () => screen.getByRole('button', { name: '2 iscas no mesmo ponto' })
 
@@ -1123,19 +1121,243 @@ describe('the site panel (slice F4-7)', () => {
   test.each([
     ['s-4', 's-4'],
     ['s-2', 'stack:s-1,s-2'],
-  ])('reveal: mounted with %s already open (back from Record or Site), with key %s', async (open, key) => {
+  ])('reveal: mounted with %s already open (not from the Lista), with key %s', async (open, key) => {
     await shown(open)
 
     expect(handle.reveal).toHaveBeenCalledExactlyOnceWith(key, { top: 0, bottom: 0 })
   })
 
-  test('a type button calls onRecord with the site and the type', async () => {
-    const { onRecord } = await shown()
+  test('a type button opens the form in the same panel: no other site, no pan again', async () => {
+    const { onOpenSiteChange } = await shown()
     tap(marker('Isca 3'))
 
     tap(within(openPanel('Isca 3')).getByRole('button', { name: ptBR.sites.eventTypes.INSPECTED }))
 
-    expect(onRecord).toHaveBeenCalledExactlyOnceWith('s-3', 'INSPECTED')
+    expect(formPanel()).not.toBeNull()
+    expect(within(formPanel()).getByText('Isca 3')).toBeTruthy()
+    expect(onOpenSiteChange.mock.calls).toEqual([['s-3']])
+    expect(handle.reveal).toHaveBeenCalledOnce()
+  })
+
+  describe('the form in the panel (slice F5-2b)', () => {
+    /** The marker of Isca 3, then its form for an inspection. */
+    async function formOpen() {
+      const rendered = await shown()
+      tap(marker('Isca 3'))
+      tap(within(openPanel('Isca 3')).getByRole('button', { name: ptBR.sites.eventTypes.INSPECTED }))
+      expect(formPanel()).not.toBeNull()
+      return rendered
+    }
+
+    const cancel = () => tap(within(formPanel()).getByRole('button', { name: ptBR.projects.cancel }))
+    const finishNotice = () => screen.queryByText(ptBR.map.finishRecord)
+
+    test('(n3) a press on the map keeps it; back in compact, a press closes the panel again', async () => {
+      const { onOpenSiteChange } = await formOpen()
+
+      fireEvent.pointerDown(screen.getByTestId('map'))
+      expect(formPanel()).not.toBeNull()
+      expect(onOpenSiteChange.mock.calls).toEqual([['s-3']])
+
+      cancel()
+      fireEvent.pointerDown(screen.getByTestId('map'))
+      expect(anySitePanel()).toBeNull()
+    })
+
+    test('(n4) another site or a stack: the notice, the same site\'s form with what was chosen; after Cancelar, the tap switches', async () => {
+      const { onOpenSiteChange } = await formOpen()
+      tap(within(formPanel()).getByRole('button', { name: ptBR.sites.changeDate }))
+      fireEvent.change(within(formPanel()).getByLabelText(ptBR.sites.dateLabel), { target: { value: '2026-11-05T08:15' } })
+
+      tap(marker('Isca 4'))
+
+      expect(finishNotice()?.getAttribute('role')).toBe('status')
+      expect(within(formPanel()).getByText('Isca 3')).toBeTruthy()
+      expect(within(formPanel()).getByLabelText<HTMLInputElement>(ptBR.sites.dateLabel).value).toBe('2026-11-05T08:15')
+      expect(lastProps()?.openSite).toBe('s-3')
+      expect(lastProps()?.itemsInteractive).toBe(true)
+
+      tap(stackButton())
+
+      expect(finishNotice()).not.toBeNull()
+      expect(screen.queryByRole('region', { name: '2 iscas no mesmo ponto' })).toBeNull()
+      expect(formPanel()).not.toBeNull()
+      expect(onOpenSiteChange.mock.calls).toEqual([['s-3']])
+
+      cancel()
+      tap(marker('Isca 4'))
+      expect(openPanel('Isca 4')).toBeTruthy()
+      expect(onOpenSiteChange.mock.calls).toEqual([['s-3'], ['s-4']])
+    })
+
+    test('(n4) the open site\'s own marker: the notice too, the form stays', async () => {
+      await formOpen()
+
+      tap(marker('Isca 3'))
+
+      expect(finishNotice()).not.toBeNull()
+      expect(formPanel()).not.toBeNull()
+    })
+
+    test('(n4) the notice goes on the next press, and after 6 s', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      await formOpen()
+
+      tap(marker('Isca 4'))
+      fireEvent.pointerDown(screen.getByTestId('map'))
+      expect(finishNotice()).toBeNull()
+
+      tap(marker('Isca 4'))
+      act(() => vi.advanceTimersByTime(6000))
+      expect(finishNotice()).toBeNull()
+      expect(formPanel()).not.toBeNull()
+    })
+
+    test('(n5) the notice while the form is open: at the top, at the measured history top (jsdom: 12 px)', async () => {
+      await formOpen()
+
+      tap(marker('Isca 4'))
+
+      const notice = finishNotice()
+      expect(notice?.classList.contains('map-notice--top')).toBe(true)
+      expect(notice?.style.top).toBe('12px')
+    })
+
+    test('the map screen is marked while the form is open, and not after', async () => {
+      await formOpen()
+      const main = document.querySelector('main.map-screen')
+
+      expect(main?.classList.contains('map-screen--recording')).toBe(true)
+      cancel()
+      expect(main?.classList.contains('map-screen--recording')).toBe(false)
+    })
+
+    test('(e) the site removed by a sync and opened again: compact, and a press on the map closes it again', async () => {
+      const { store } = await formOpen()
+
+      await act(async () => {
+        await project(store, SITES.filter((candidate) => candidate.id !== 's-3'))
+      })
+      await screen.findByText('Apiário da Serra · 3 iscas')
+      expect(anySitePanel()).toBeNull()
+      await act(async () => {
+        await project(store, SITES)
+      })
+      await screen.findByText('Apiário da Serra · 4 iscas')
+
+      tap(marker('Isca 3'))
+      expect(within(openPanel('Isca 3')).getByRole('button', { name: ptBR.map.panelHistory })).toBeTruthy()
+      expect(document.querySelector('main.map-screen--recording')).toBeNull()
+
+      fireEvent.pointerDown(screen.getByTestId('map'))
+      expect(anySitePanel()).toBeNull()
+    })
+
+    describe('DD1: a rejection on the open site closes its form', () => {
+      /** A rejected inspection of s-3, queued from this device: its rejection's seq. */
+      async function rejectIsca3(store: LocalStore): Promise<number> {
+        const occurredAt = toHistoryInstant('2026-11-12T15:00:00Z')
+        if (occurredAt === null) throw new Error('not an instant')
+        const item = await store.enqueue({
+          kind: 'recordEvent',
+          projectId: P,
+          baitSiteId: 's-3',
+          eventId: 's-3-inspected',
+          type: 'INSPECTED',
+          occurredAt,
+          speciesId: null,
+          identifiedEventId: null,
+        })
+        await store.markRejected(item.seq, { status: 409, code: 'INVALID_EVENT_SEQUENCE' })
+        return item.seq
+      }
+
+      /** The form of Isca 3 open, then a rejection on Isca 3: its panel back in compact. */
+      async function rejectedWhileOpen() {
+        const rendered = await formOpen()
+        let seq = 0
+        await act(async () => {
+          seq = await rejectIsca3(rendered.store)
+        })
+        await waitFor(() => expect(within(openPanel('Isca 3')).getByText(ptBR.map.panelRejectionHint)).toBeTruthy())
+        return { ...rendered, seq }
+      }
+
+      test('(d3) not marked; a press on the map closes the panel', async () => {
+        await rejectedWhileOpen()
+
+        expect(screen.queryByRole('region', { name: ptBR.sites.recordTitles.INSPECTED })).toBeNull()
+        expect(document.querySelector('main.map-screen--recording')).toBeNull()
+
+        fireEvent.pointerDown(screen.getByTestId('map'))
+        expect(anySitePanel()).toBeNull()
+      })
+
+      test('(d3) another site: it switches, with no "Salve ou cancele…" notice', async () => {
+        const { onOpenSiteChange } = await rejectedWhileOpen()
+
+        tap(marker('Isca 4'))
+
+        expect(finishNotice()).toBeNull()
+        expect(openPanel('Isca 4')).toBeTruthy()
+        expect(onOpenSiteChange.mock.calls).toEqual([['s-3'], ['s-4']])
+      })
+
+      test('(d4) the rejection resolved while compact: still compact, not marked; a press on the map closes it', async () => {
+        const { store, seq } = await rejectedWhileOpen()
+
+        await act(async () => {
+          await store.discard(seq)
+        })
+        await waitFor(() => expect(within(openPanel('Isca 3')).queryByText(ptBR.map.panelRejectionHint)).toBeNull())
+
+        expect(within(openPanel('Isca 3')).getByRole('button', { name: ptBR.sites.eventTypes.INSPECTED })).toBeTruthy()
+        expect(screen.queryByRole('region', { name: ptBR.sites.recordTitles.INSPECTED })).toBeNull()
+        expect(document.querySelector('main.map-screen--recording')).toBeNull()
+
+        fireEvent.pointerDown(screen.getByTestId('map'))
+        expect(anySitePanel()).toBeNull()
+      })
+    })
+
+    describe('(n8) the keyboard lift (BB4)', () => {
+      let viewport: EventTarget & { height: number; offsetTop: number }
+
+      beforeEach(() => {
+        viewport = Object.assign(new EventTarget(), { height: 100, offsetTop: 0 })
+        vi.stubGlobal('visualViewport', viewport)
+        // jsdom has no layout: the map screen's bottom is 400 here, every other box 0.
+        const original = Element.prototype.getBoundingClientRect
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+          if (!this.classList.contains('map-screen')) return original.call(this)
+          return { x: 0, y: 0, left: 0, top: 0, right: 400, bottom: 400, width: 400, height: 400, toJSON: () => ({}) }
+        })
+      })
+
+      afterEach(() => {
+        vi.restoreAllMocks()
+      })
+
+      const lift = () => document.querySelector<HTMLElement>('main.map-screen')?.style.getPropertyValue('--keyboard-lift')
+
+      test('set while the form is open, following the visual viewport; removed when it closes', async () => {
+        await shown()
+        tap(marker('Isca 3'))
+        expect(lift()).toBe('')
+
+        tap(within(openPanel('Isca 3')).getByRole('button', { name: ptBR.sites.eventTypes.INSPECTED }))
+        expect(lift()).toBe('300px')
+
+        viewport.height = 250
+        act(() => {
+          viewport.dispatchEvent(new Event('resize'))
+        })
+        expect(lift()).toBe('150px')
+
+        cancel()
+        expect(lift()).toBe('')
+      })
+    })
   })
 
   describe('the full history (slice F5-2a)', () => {

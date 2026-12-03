@@ -5,7 +5,14 @@ import type { RecordableType } from '../../core/baitSiteRules'
 import type { BaitSiteEventType } from '../../core/baitSiteStateMachine'
 import { createFakeLocalStore } from '../../core/fakeLocalStore'
 import { toHistoryInstant, type HistoryInstant } from '../../core/historyOrder'
-import { createLocalCommands, type CommandOutcome, type DateOutcome, type LocalCommands } from '../../core/localCommands'
+import type { SequenceRefusal } from '../../core/baitSiteRules'
+import {
+  createLocalCommands,
+  type CommandOutcome,
+  type DateOutcome,
+  type LocalCommands,
+  type RecordOutcome,
+} from '../../core/localCommands'
 import { createProjectViewCache, type ProjectView } from '../../core/localMerge'
 import type { LocalBaitSite, LocalEvent, LocalSpecies, LocalStore, Observable, QueuePayload } from '../../core/localStore'
 import { createFakeLocalSession } from '../fakeLocalSession'
@@ -15,7 +22,8 @@ import SitePanel from './SitePanel'
 // The site panel over the map (slices F4-7 and F5-2a), rendered alone over the real merged view
 // of a fake store: a small harness reads the view and gives the panel the site as the map screen
 // does, so a write that reaches the store shows on the panel. The cases of the deleted Site
-// screen's test (slice F3-3) moved here, to the panel's full history.
+// screen's test (slice F3-3) moved here, to the panel's full history, and those of the deleted
+// Record screen's test (slice F3-3a) to the panel's form (slice F5-2b).
 
 const P = 'p-1'
 const REJECTION = { status: 409, code: 'INVALID_EVENT_SEQUENCE' } as const
@@ -48,6 +56,13 @@ function recordEvent(eventId: string, type: BaitSiteEventType, occurredAt: Histo
   return { kind: 'recordEvent', projectId: P, baitSiteId: 's-1', eventId, type, occurredAt, speciesId: null, identifiedEventId: null }
 }
 
+/** recordEvent's refusal (decision DD3 of slice F5-2b), without a reason or with one. */
+const PLAIN_REFUSAL: SequenceRefusal = { kind: 'invalidSequence', reason: null }
+const REFUSAL_BREAKS_LATER: SequenceRefusal = {
+  kind: 'invalidSequence',
+  reason: { kind: 'breaksLater', type: 'LOST', occurredAt: local(12, 2, 10, 15) },
+}
+
 /** Project "Apiário" with site s-1 "Isca 1" and these confirmed events. */
 async function confirmedSite(store: LocalStore, events: LocalEvent[], species: LocalSpecies[] = [JATAI]) {
   await store.replaceProjects([{ id: P, name: 'Apiário', role: 'OWNER', createdAt: '2026-11-01T12:00:00Z' }])
@@ -77,9 +92,8 @@ async function rejected(store: LocalStore, payload: QueuePayload): Promise<numbe
   return item.seq
 }
 
-/** A rejected project with site s-1 (installed 03/11) and a capture 04/11, both queued behind it. */
-async function rejectedProject(store: LocalStore) {
-  await rejected(store, { kind: 'createProject', projectId: P, name: 'Recusado' })
+/** Site s-1 "Isca 1" created on this device, installed 03/11: queued, not confirmed. */
+async function pendingSite(store: LocalStore) {
   await store.enqueue({
     kind: 'createBaitSite',
     projectId: P,
@@ -90,6 +104,12 @@ async function rejectedProject(store: LocalStore) {
     locationAccuracyM: 8,
     installation: { id: 'e-1', occurredAt: local(11, 3) },
   })
+}
+
+/** A rejected project with site s-1 (installed 03/11) and a capture 04/11, both queued behind it. */
+async function rejectedProject(store: LocalStore) {
+  await rejected(store, { kind: 'createProject', projectId: P, name: 'Recusado' })
+  await pendingSite(store)
   await store.enqueue(recordEvent('e-2', 'CAPTURED', local(11, 4)))
 }
 
@@ -116,13 +136,13 @@ function Harness({
   local: session,
   commands,
   onClose,
-  onRecord,
+  onRecordingChange,
 }: {
   view: Observable<ProjectView>
   local: ReturnType<typeof createFakeLocalSession>
   commands: PanelCommands
   onClose: () => void
-  onRecord: (type: RecordableType) => void
+  onRecordingChange: (recording: boolean) => void
 }) {
   const snapshot = useSyncExternalStore(view.subscribe, view.getSnapshot)
   if (snapshot.status !== 'ready') return null
@@ -140,7 +160,7 @@ function Harness({
       commands={commands}
       historyTop={null}
       onClose={onClose}
-      onRecord={onRecord}
+      onRecordingChange={onRecordingChange}
     />
   )
 }
@@ -157,18 +177,18 @@ async function setup(prepare: (store: LocalStore) => Promise<void>, options: Set
   const voidEvent = vi.fn<LocalCommands['voidEvent']>(async () => 'queued')
   const recordEventSpy = vi.fn<LocalCommands['recordEvent']>(async () => 'queued')
   const onClose = vi.fn<() => void>()
-  const onRecord = vi.fn<(type: RecordableType) => void>()
-  render(
+  const onRecordingChange = vi.fn<(recording: boolean) => void>()
+  const rendered = render(
     <Harness
       view={createProjectViewCache(store)(P)}
       local={session}
       commands={options.commands?.(store) ?? { voidEvent, recordEvent: recordEventSpy }}
       onClose={onClose}
-      onRecord={onRecord}
+      onRecordingChange={onRecordingChange}
     />,
   )
   await screen.findByRole('region', { name: 'Isca 1' })
-  return { store, local: session, voidEvent, recordEvent: recordEventSpy, onClose, onRecord }
+  return { store, local: session, voidEvent, recordEvent: recordEventSpy, onClose, onRecordingChange, unmount: rendered.unmount }
 }
 
 const panel = () => screen.getByRole('region', { name: 'Isca 1' })
@@ -242,13 +262,14 @@ describe('compact', () => {
     expect(within(panel()).queryByRole('button', { name: ptBR.sites.identifyAction })).toBeNull()
   })
 
-  test('a CAPTURED site: the recordable types, never "Identificação"; a tap calls onRecord with its type', async () => {
-    const { onRecord } = await setup((store) => confirmedSite(store, CAPTURED_HISTORY))
+  test('a CAPTURED site: the recordable types, never "Identificação"; a tap opens the form for its type', async () => {
+    const { onRecordingChange } = await setup((store) => confirmedSite(store, CAPTURED_HISTORY))
 
     expect(typeButtons()).toEqual(['Perda', 'Coleta', 'Inspeção'])
     expect(within(panel()).queryByRole('button', { name: ptBR.sites.eventTypes.IDENTIFIED })).toBeNull()
     fireEvent.click(within(panel()).getByRole('button', { name: 'Perda' }))
-    expect(onRecord).toHaveBeenCalledExactlyOnceWith('LOST')
+    expect(screen.getByRole('region', { name: ptBR.sites.recordTitles.LOST })).toBeTruthy()
+    expect(onRecordingChange).toHaveBeenCalledExactlyOnceWith(true)
   })
 
   test('a site rejection: its text, the new hint, Tentar de novo and Descartar (with its confirmation); no type button', async () => {
@@ -626,23 +647,21 @@ describe('Identificar espécie: the chip and the picker', () => {
     const row = await older()
     const chip = identifyButton(row)
     if (chip === null) throw new Error('no chip')
-    expect(chip.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(chip)
     return {
       ...t,
       row,
-      chip,
       select: () => within(row).getByLabelText<HTMLSelectElement>(ptBR.sites.speciesLabel),
       save: () => within(row).getByRole<HTMLButtonElement>('button', { name: ptBR.sites.save }),
       cancel: () => within(row).getByRole<HTMLButtonElement>('button', { name: ptBR.projects.cancel }),
     }
   }
 
-  test('opens with the chip still there, expanded, "Escolha a espécie" and Salvar disabled; the species by common name', async () => {
+  test('opens without the chip, its select focused, "Escolha a espécie" and Salvar disabled; the species by common name', async () => {
     const t = await opened()
 
-    expect(identifyButton(t.row)).toBe(t.chip)
-    expect(t.chip.getAttribute('aria-expanded')).toBe('true')
+    expect(identifyButton(t.row)).toBeNull()
+    expect(document.activeElement).toBe(t.select())
     expect(t.select().value).toBe('')
     expect(t.save().disabled).toBe(true)
     expect([...t.select().options].map((option) => [option.value, option.textContent])).toEqual([
@@ -654,15 +673,40 @@ describe('Identificar espécie: the chip and the picker', () => {
     expect(screen.queryByText(ptBR.sites.speciesUnknown)).toBeNull()
   })
 
-  test('tapping the chip again closes the picker without recording', async () => {
+  test('CC3 (c1): opening the picker puts it in the chip\'s place on that row; the other capture row keeps its chip', async () => {
+    const t = await opened()
+    const other = await historyRow('Captura · 07/11, 10:00 · Jataí')
+
+    expect(identifyButton(t.row)).toBeNull()
+    expect(t.row.querySelector('.identify')).not.toBeNull()
+    expect(document.activeElement).toBe(t.select())
+    expect(identifyButton(other)).toBeTruthy()
+    expect(within(other).queryByLabelText(ptBR.sites.speciesLabel)).toBeNull()
+  })
+
+  test('CC3 (c2): Cancelar brings the chip back, with the focus on it, and records nothing', async () => {
     const t = await opened()
     fireEvent.change(t.select(), { target: { value: 'sp-jatai' } })
 
-    fireEvent.click(t.chip)
+    fireEvent.click(t.cancel())
 
+    const chip = identifyButton(t.row)
+    expect(chip).toBeTruthy()
+    expect(document.activeElement).toBe(chip)
     expect(within(t.row).queryByLabelText(ptBR.sites.speciesLabel)).toBeNull()
-    expect(t.chip.getAttribute('aria-expanded')).toBe('false')
     expect(t.recordEvent).not.toHaveBeenCalled()
+  })
+
+  test('CC3 (c3): a failure (a refused sequence) keeps the picker open with its alert, still without the chip', async () => {
+    const t = await opened()
+    t.recordEvent.mockResolvedValue(PLAIN_REFUSAL)
+
+    fireEvent.change(t.select(), { target: { value: 'sp-jatai' } })
+    fireEvent.click(t.save())
+
+    expect((await within(t.row).findByRole('alert')).textContent).toBe(ptBR.sites.identifyFailed)
+    expect(t.select().value).toBe('sp-jatai')
+    expect(identifyButton(t.row)).toBeNull()
   })
 
   test('no species synced: only "Escolha a espécie", Salvar stays disabled', async () => {
@@ -684,12 +728,18 @@ describe('Identificar espécie: the chip and the picker', () => {
     expect([projectId, identifiedSite?.id]).toEqual([P, 's-1'])
     expect(newEvent).toEqual({ type: 'IDENTIFIED', speciesId: 'sp-bora', identifiedEventId: 'e-2', occurredAt: null })
     await waitFor(() => expect(within(t.row).queryByLabelText(ptBR.sites.speciesLabel)).toBeNull())
-    expect(t.chip.getAttribute('aria-expanded')).toBe('false')
+    // The spy writes nothing, so the view still has no identification and the chip is back;
+    // the focus does not go to it on a queued save (with the real commands the row has no chip).
+    const chip = identifyButton(t.row)
+    expect(chip).toBeTruthy()
+    expect(document.activeElement).not.toBe(chip)
     expect(t.voidEvent).not.toHaveBeenCalled()
   })
 
-  test.each<[string, () => Promise<CommandOutcome | DateOutcome>, string]>([
-    ["'invalidSequence'", async () => 'invalidSequence', ptBR.sites.identifyFailed],
+  test.each<[string, () => Promise<RecordOutcome | DateOutcome>, string]>([
+    ['a refused sequence without a reason', async () => PLAIN_REFUSAL, ptBR.sites.identifyFailed],
+    // (r4) DD3: the reasons speak of a date; an identification keeps its own text.
+    ['(r4) a refused sequence with a reason', async () => REFUSAL_BREAKS_LATER, ptBR.sites.identifyFailed],
     ["'dateOutOfRange'", async () => 'dateOutOfRange', ptBR.sites.dateOutOfRange],
     ["'notReady'", async () => 'notReady', ptBR.sites.saveFailed],
     [
@@ -712,16 +762,16 @@ describe('Identificar espécie: the chip and the picker', () => {
     expect(t.save().disabled).toBe(false)
   })
 
-  test('Salvar, Cancelar and the chip disabled while saving: a double tap records one identification', async () => {
+  test('Salvar and Cancelar disabled while saving, no chip: a double tap records one identification', async () => {
     const t = await opened()
-    let finish: (outcome: CommandOutcome) => void = () => {}
+    let finish: (outcome: RecordOutcome) => void = () => {}
     t.recordEvent.mockReturnValue(new Promise((resolve) => (finish = resolve)))
 
     fireEvent.change(t.select(), { target: { value: 'sp-jatai' } })
     fireEvent.click(t.save())
     expect(t.save().disabled).toBe(true)
     expect(t.cancel().disabled).toBe(true)
-    expect(t.chip).toHaveProperty('disabled', true)
+    expect(identifyButton(t.row)).toBeNull()
     fireEvent.click(t.save())
     expect(t.recordEvent).toHaveBeenCalledOnce()
 
@@ -738,7 +788,9 @@ describe('Identificar espécie: the chip and the picker', () => {
 
     expect(within(t.row).queryByLabelText(ptBR.sites.speciesLabel)).toBeNull()
     expect(t.recordEvent).not.toHaveBeenCalled()
-    fireEvent.click(t.chip)
+    const chip = identifyButton(t.row)
+    if (chip === null) throw new Error('no chip')
+    fireEvent.click(chip)
     expect(t.select().value).toBe('')
   })
 })
@@ -767,14 +819,6 @@ describe('one action per row (CC1)', () => {
 
   test.each<[string, (row: HTMLElement) => void]>([
     ['Cancelar', (row) => fireEvent.click(within(row).getByRole('button', { name: ptBR.projects.cancel }))],
-    [
-      'the chip again',
-      (row) => {
-        const chip = identifyButton(row)
-        if (chip === null) throw new Error('no chip')
-        fireEvent.click(chip)
-      },
-    ],
   ])('the picker open hides that row\'s trash; %s brings it back', async (_name, close) => {
     await inHistory((store) => confirmedSite(store, TWO_CYCLES, SPECIES))
     const row = await older()
@@ -957,5 +1001,445 @@ describe('the site at the moment of the tap (N5)', () => {
     fireEvent.click(within(capture).getByRole('button', { name: ptBR.sites.confirmVoid }))
 
     expect(voidEvent.mock.calls[0]?.[1].events.map((candidate) => candidate.id)).toEqual(['e-1', 'e-2', 'e-3', 'e-9'])
+  })
+})
+
+describe('the record form (slice F5-2b; the cases of the deleted Record screen, slice F3-3a)', () => {
+  // INSTALLED 03/11: status ARMED, so every recordable type but COLLECTED is offered.
+  const ARMED = [event('e-1', 'INSTALLED', local(11, 3))]
+
+  const formPanel = (type: RecordableType) => screen.getByRole('region', { name: ptBR.sites.recordTitles[type] })
+  const typeButton = (type: RecordableType) => within(panel()).getByRole('button', { name: ptBR.sites.eventTypes[type] })
+  const slideMark = (region: HTMLElement) => region.querySelector('.site-panel__content')?.getAttribute('data-slide') ?? null
+
+  /** setup, then the form for this type opened from its type button. */
+  async function inForm(
+    type: RecordableType,
+    prepare: (store: LocalStore) => Promise<void> = (store) => confirmedSite(store, ARMED, SPECIES),
+    options: SetupOptions = {},
+  ) {
+    const t = await setup(prepare, options)
+    fireEvent.click(typeButton(type))
+    const form = () => formPanel(type)
+    return {
+      ...t,
+      form,
+      save: () => within(form()).getByRole<HTMLButtonElement>('button', { name: ptBR.sites.save }),
+      close: () => within(form()).getByRole<HTMLButtonElement>('button', { name: ptBR.projects.cancel }),
+      species: () => within(form()).getByLabelText<HTMLSelectElement>(ptBR.sites.speciesLabel),
+    }
+  }
+
+  test('the title for the type, the site name under it; the title focused; no status, types or records', async () => {
+    const t = await inForm('INSPECTED')
+
+    const heading = within(t.form()).getByRole('heading', { level: 2, name: 'Registrar inspeção' })
+    expect(document.activeElement).toBe(heading)
+    expect(within(t.form()).getByText('Isca 1')).toBeTruthy()
+    expect(within(t.form()).queryByText('Armada · desde 03/11')).toBeNull()
+    expect(within(t.form()).queryByRole('heading', { name: ptBR.sites.recordHeading })).toBeNull()
+    expect(within(t.form()).queryByRole('list')).toBeNull()
+    expect(t.onRecordingChange.mock.calls).toEqual([[true]])
+  })
+
+  test('BB1 (n2): the X is named "Cancelar" and is the only "Cancelar"; then the date link and Salvar', async () => {
+    const t = await inForm('INSPECTED')
+
+    expect(within(t.form()).getAllByRole('button').map((button) => button.textContent || button.getAttribute('aria-label'))).toEqual([
+      ptBR.projects.cancel,
+      ptBR.sites.changeDate,
+      ptBR.sites.save,
+    ])
+    expect(t.close().classList.contains('stack-panel__close')).toBe(true)
+  })
+
+  describe('leaving it (n1)', () => {
+    test('the X: compact, the focus on the type button that opened it; nothing recorded', async () => {
+      const t = await inForm('INSPECTED')
+
+      fireEvent.click(t.close())
+
+      expect(panel().classList.contains('site-panel--record')).toBe(false)
+      expect(historyButton()).toBeTruthy()
+      expect(document.activeElement).toBe(typeButton('INSPECTED'))
+      expect(t.onClose).not.toHaveBeenCalled()
+      expect(t.recordEvent).not.toHaveBeenCalled()
+      expect(t.onRecordingChange.mock.calls).toEqual([[true], [false]])
+    })
+
+    test('Escape: compact, the focus on the type button; onClose not called', async () => {
+      const t = await inForm('CAPTURED')
+
+      fireEvent.keyDown(t.species(), { key: 'Escape' })
+
+      expect(historyButton()).toBeTruthy()
+      expect(document.activeElement).toBe(typeButton('CAPTURED'))
+      expect(t.onClose).not.toHaveBeenCalled()
+      expect(t.onRecordingChange.mock.calls).toEqual([[true], [false]])
+    })
+
+    test('the X when the type is no longer offered (a capture synced from another device): the focus on the title', async () => {
+      const t = await inForm('CAPTURED')
+      // The site can still record (Capturada offers Perda, Coleta, Inspeção), so the form stays
+      // (DD1 is only for canRecord): only "Captura" is gone.
+      await act(async () => {
+        await confirmedSite(t.store, [...ARMED, event('e-2', 'CAPTURED', local(11, 10))], SPECIES)
+      })
+      // Nothing in the form shows the status; the types after the X say the sync arrived.
+      expect(t.form()).toBeTruthy()
+
+      fireEvent.click(t.close())
+
+      expect(typeButtons()).toEqual(['Perda', 'Coleta', 'Inspeção'])
+      expect(document.activeElement).toBe(title())
+    })
+
+    test("'queued': compact, the focus on the title", async () => {
+      const t = await inForm('INSPECTED')
+
+      fireEvent.click(t.save())
+
+      // The focus moves in an effect after the commit: waited on, not only the compact content.
+      await waitFor(() => expect(document.activeElement).toBe(title()))
+      expect(historyButton()).toBeTruthy()
+      expect(t.onRecordingChange.mock.calls).toEqual([[true], [false]])
+    })
+  })
+
+  describe('DD1: the site can no longer record while it is open (canRecord)', () => {
+    /** The date link opened and filled in the form. */
+    function fillDate(form: HTMLElement) {
+      fireEvent.click(within(form).getByRole('button', { name: ptBR.sites.changeDate }))
+      fireEvent.change(within(form).getByLabelText(ptBR.sites.dateLabel), { target: { value: '2026-11-05T08:15' } })
+    }
+
+    test('(d1) a site rejection: compact with its box, no form, the focus on the title, the mark "back"; nothing recorded', async () => {
+      const t = await inForm('CAPTURED')
+      fireEvent.change(t.species(), { target: { value: 'sp-jatai' } })
+      fillDate(t.form())
+
+      await act(async () => {
+        await rejected(t.store, recordEvent('e-9', 'ACTIVITY', local(11, 12, 15, 30)))
+      })
+
+      // The focus moves in an effect after the commit: waited on, not only the compact content.
+      await waitFor(() => expect(document.activeElement).toBe(title()))
+      expect(screen.queryByRole('region', { name: ptBR.sites.recordTitles.CAPTURED })).toBeNull()
+      expect(panel().classList.contains('site-panel--record')).toBe(false)
+      expect(within(panel()).getByText('Não foi possível salvar: Atividade de 12/11, 15:30.')).toBeTruthy()
+      expect(within(panel()).getByText(ptBR.map.panelRejectionHint)).toBeTruthy()
+      expect(typeButtons()).toEqual([])
+      expect(slideMark(panel())).toBe('back')
+      expect(t.recordEvent).not.toHaveBeenCalled()
+      // Not told: the map screen derives it from canRecord (task 3).
+      expect(t.onRecordingChange.mock.calls).toEqual([[true]])
+    })
+
+    test.each<[string, () => { prepare: (store: LocalStore) => Promise<void>; arrive: (store: LocalStore) => Promise<void> }, string]>([
+      [
+        'a project rejection',
+        () => {
+          let projectSeq = 0
+          return {
+            prepare: async (store) => {
+              projectSeq = (await store.enqueue({ kind: 'createProject', projectId: P, name: 'Apiário' })).seq
+              await pendingSite(store)
+            },
+            arrive: (store) => store.markRejected(projectSeq, REJECTION),
+          }
+        },
+        ptBR.sites.projectRejected,
+      ],
+      [
+        'an invalid history',
+        () => ({
+          prepare: (store) => confirmedSite(store, ARMED, SPECIES),
+          arrive: (store) => confirmedSite(store, [...ARMED, event('e-2', 'LOST', local(11, 4))], SPECIES),
+        }),
+        'Histórico inválido · desde 04/11',
+      ],
+    ])('(d2) %s: compact, no form, the focus on the title, the mark "back"; nothing recorded', async (_name, scenario, shown) => {
+      const { prepare, arrive } = scenario()
+      const t = await inForm('CAPTURED', prepare)
+      fillDate(t.form())
+
+      await act(async () => {
+        await arrive(t.store)
+      })
+
+      await waitFor(() => expect(document.activeElement).toBe(title()))
+      expect(screen.queryByRole('region', { name: ptBR.sites.recordTitles.CAPTURED })).toBeNull()
+      expect(within(panel()).getByText(shown)).toBeTruthy()
+      expect(typeButtons()).toEqual([])
+      expect(slideMark(panel())).toBe('back')
+      expect(t.recordEvent).not.toHaveBeenCalled()
+      expect(t.onRecordingChange.mock.calls).toEqual([[true]])
+    })
+  })
+
+  describe('species', () => {
+    test('no picker for anything but a capture; the event has only its type', async () => {
+      const t = await inForm('INSPECTED')
+
+      expect(within(t.form()).queryByLabelText(ptBR.sites.speciesLabel)).toBeNull()
+      fireEvent.click(t.save())
+
+      expect(t.recordEvent).toHaveBeenCalledOnce()
+      const [projectId, recordedSite, newEvent] = t.recordEvent.mock.calls[0] ?? []
+      expect([projectId, recordedSite?.id]).toEqual([P, 's-1'])
+      expect(newEvent).toEqual({ type: 'INSPECTED', occurredAt: null })
+    })
+
+    test('"Ainda não sei" first and selected; then every species by common name', async () => {
+      const t = await inForm('CAPTURED')
+
+      expect(t.species().value).toBe('')
+      expect([...t.species().options].map((option) => option.textContent)).toEqual([
+        ptBR.sites.speciesUnknown,
+        'Borá (Tetragona clavipes)',
+        'Jataí (Tetragonisca angustula)',
+        'Mandaçaia (Melipona quadrifasciata)',
+      ])
+    })
+
+    test('left at "Ainda não sei": speciesId null; the date link closed: occurredAt null', async () => {
+      const t = await inForm('CAPTURED')
+
+      fireEvent.click(t.save())
+
+      expect(t.recordEvent.mock.calls[0]?.[2]).toEqual({ type: 'CAPTURED', speciesId: null, occurredAt: null })
+    })
+
+    test('a chosen species: its id', async () => {
+      const t = await inForm('CAPTURED')
+
+      fireEvent.change(t.species(), { target: { value: 'sp-jatai' } })
+      fireEvent.click(t.save())
+
+      expect(t.recordEvent.mock.calls[0]?.[2]).toEqual({ type: 'CAPTURED', speciesId: 'sp-jatai', occurredAt: null })
+    })
+
+    test('no species synced: only "Ainda não sei"', async () => {
+      const t = await inForm('CAPTURED', (store) => confirmedSite(store, ARMED, []))
+
+      expect([...t.species().options].map((option) => option.textContent)).toEqual([ptBR.sites.speciesUnknown])
+    })
+  })
+
+  describe('Salvar', () => {
+    test('the date link opened and filled gives the converted instant', async () => {
+      const t = await inForm('INSPECTED')
+
+      fireEvent.click(within(t.form()).getByRole('button', { name: ptBR.sites.changeDate }))
+      fireEvent.change(within(t.form()).getByLabelText(ptBR.sites.dateLabel), { target: { value: '2026-11-05T08:15' } })
+      fireEvent.click(t.save())
+
+      expect(t.recordEvent.mock.calls[0]?.[2].occurredAt).toBe(toHistoryInstant(new Date(2026, 10, 5, 8, 15).toISOString()))
+    })
+
+    test.each<[string, () => Promise<RecordOutcome | DateOutcome>, string]>([
+      ['a refused sequence without a reason', async () => PLAIN_REFUSAL, ptBR.sites.invalidSequence],
+      // (r3) DD3: each reason in its words, the dates as "DD/MM, HH:mm".
+      [
+        '(r3) before the installation',
+        async () => ({ kind: 'invalidSequence', reason: { kind: 'beforeInstallation', installedAt: local(11, 3, 9, 5) } }),
+        'A isca foi instalada em 03/11, 09:05. Escolha uma data depois disso.',
+      ],
+      [
+        '(r3) not allowed at that date',
+        async () => ({ kind: 'invalidSequence', reason: { kind: 'notAllowed', status: 'EMPTY', since: local(11, 20, 17, 45) } }),
+        'Status da isca nessa data: Vazia (desde 20/11, 17:45). Escolha outra data.',
+      ],
+      [
+        '(r3) breaks a later event',
+        async () => REFUSAL_BREAKS_LATER,
+        'Com essa data, um registro seguinte deixaria de ser possível: Perda de 02/12, 10:15. Escolha outra data ou apague antes esse registro.',
+      ],
+      ["'dateOutOfRange'", async () => 'dateOutOfRange', ptBR.sites.dateOutOfRange],
+      ["'notReady'", async () => 'notReady', ptBR.sites.saveFailed],
+      [
+        'a rejected promise',
+        async () => {
+          throw new Error('enqueue failed')
+        },
+        ptBR.sites.saveFailed,
+      ],
+    ])('%s: its alert in the form, everything kept, Salvar enabled again', async (_name, outcome, text) => {
+      const t = await inForm('CAPTURED')
+      t.recordEvent.mockImplementation(outcome)
+      fireEvent.change(t.species(), { target: { value: 'sp-jatai' } })
+      fireEvent.click(within(t.form()).getByRole('button', { name: ptBR.sites.changeDate }))
+      fireEvent.change(within(t.form()).getByLabelText(ptBR.sites.dateLabel), { target: { value: '2026-11-05T08:15' } })
+
+      fireEvent.click(t.save())
+
+      expect((await within(t.form()).findByRole('alert')).textContent).toBe(text)
+      expect(t.species().value).toBe('sp-jatai')
+      expect(within(t.form()).getByLabelText<HTMLInputElement>(ptBR.sites.dateLabel).value).toBe('2026-11-05T08:15')
+      expect(t.save().disabled).toBe(false)
+      expect(t.onRecordingChange.mock.calls).toEqual([[true]])
+    })
+
+    test('disabled while recordEvent is in flight: a double tap records one event', async () => {
+      const t = await inForm('INSPECTED')
+      let finish: (outcome: RecordOutcome) => void = () => {}
+      t.recordEvent.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+
+      fireEvent.click(t.save())
+      expect(t.save().disabled).toBe(true)
+      fireEvent.click(t.save())
+      expect(t.recordEvent).toHaveBeenCalledOnce()
+
+      await act(async () => finish('notReady'))
+      expect(t.save().disabled).toBe(false)
+    })
+
+    test('with the real commands over the fake store: the record shows in compact', async () => {
+      await inForm('INSPECTED', (store) => confirmedSite(store, ARMED, SPECIES), { commands: realCommands })
+
+      fireEvent.click(screen.getByRole('button', { name: ptBR.sites.save }))
+
+      await waitFor(() =>
+        expect(within(panel()).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+          'Inspeção · 12/11, 12:00',
+          'Instalação · 03/11, 10:00',
+        ]),
+      )
+    })
+  })
+
+  test('(r3) with the real commands: a capture dated before the installation says when the site was installed; nothing queued', async () => {
+    const t = await inForm('CAPTURED', (store) => confirmedSite(store, ARMED, SPECIES), { commands: realCommands })
+    fireEvent.click(within(t.form()).getByRole('button', { name: ptBR.sites.changeDate }))
+    fireEvent.change(within(t.form()).getByLabelText(ptBR.sites.dateLabel), { target: { value: '2026-10-30T08:00' } })
+
+    fireEvent.click(t.save())
+
+    expect((await within(t.form()).findByRole('alert')).textContent).toBe(
+      'A isca foi instalada em 03/11, 10:00. Escolha uma data depois disso.',
+    )
+    expect(await t.store.queuedItems()).toEqual([])
+  })
+
+  describe('a result that arrives after the form closed (decision L7)', () => {
+    async function savedThenCancelled() {
+      const t = await inForm('INSPECTED')
+      let finish: (outcome: RecordOutcome) => void = () => {}
+      t.recordEvent.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+      fireEvent.click(t.save())
+      fireEvent.keyDown(t.save(), { key: 'Escape' })
+      expect(historyButton()).toBeTruthy()
+      return { ...t, finish }
+    }
+
+    test("'queued': nothing happens; the focus stays on the type button", async () => {
+      const t = await savedThenCancelled()
+
+      await act(async () => t.finish('queued'))
+
+      expect(document.activeElement).toBe(typeButton('INSPECTED'))
+      expect(t.onRecordingChange.mock.calls).toEqual([[true], [false]])
+    })
+
+    test("'queued' while the form is open again: the new form stays", async () => {
+      const t = await savedThenCancelled()
+      fireEvent.click(typeButton('INSPECTED'))
+
+      await act(async () => t.finish('queued'))
+
+      expect(t.form()).toBeTruthy()
+      expect(t.onRecordingChange.mock.calls).toEqual([[true], [false], [true]])
+    })
+
+    test("'notReady': no alert and no React warning", async () => {
+      const consoleError = vi.spyOn(console, 'error')
+      try {
+        const t = await savedThenCancelled()
+
+        await act(async () => t.finish('notReady'))
+
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(consoleError).not.toHaveBeenCalled()
+        expect(t.onRecordingChange.mock.calls).toEqual([[true], [false]])
+      } finally {
+        consoleError.mockRestore()
+      }
+    })
+
+    test("the panel unmounted (the map closed it): 'queued' and 'notReady' change nothing and warn nothing", async () => {
+      const consoleError = vi.spyOn(console, 'error')
+      try {
+        const t = await inForm('INSPECTED')
+        let finish: (outcome: RecordOutcome) => void = () => {}
+        t.recordEvent.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+        fireEvent.click(t.save())
+        t.unmount()
+
+        await act(async () => finish('queued'))
+
+        expect(t.onRecordingChange.mock.calls).toEqual([[true]])
+        expect(consoleError).not.toHaveBeenCalled()
+      } finally {
+        consoleError.mockRestore()
+      }
+    })
+  })
+
+  test('Salvar sends the site as it is at the tap, not as it was when the form opened (N5)', async () => {
+    const t = await inForm('INSPECTED')
+
+    // A sync brings a new confirmed ACTIVITY and a new name (the only thing the form shows of
+    // the site, so the test waits on what is on screen, not on a timer).
+    await act(async () => {
+      await t.store.replaceProjectSnapshot(P, {
+        baitSites: [site('s-1', 'Isca 1 (ipê)')],
+        events: [...ARMED, event('e-2', 'ACTIVITY', local(11, 4))],
+        species: SPECIES,
+      })
+    })
+    expect(await within(t.form()).findByText('Isca 1 (ipê)')).toBeTruthy()
+
+    fireEvent.click(t.save())
+
+    expect(t.recordEvent).toHaveBeenCalledOnce()
+    expect(t.recordEvent.mock.calls[0]?.[1].events.map((candidate) => candidate.id)).toEqual(['e-1', 'e-2'])
+  })
+
+  describe('BB5: the slide marks (n7)', () => {
+    test('none on mount; compact → form and compact → history "in"; form → compact and history → compact "back"', async () => {
+      await setup((store) => confirmedSite(store, ARMED, SPECIES))
+      expect(slideMark(panel())).toBeNull()
+
+      fireEvent.click(typeButton('INSPECTED'))
+      expect(slideMark(formPanel('INSPECTED'))).toBe('in')
+
+      fireEvent.click(within(formPanel('INSPECTED')).getByRole('button', { name: ptBR.projects.cancel }))
+      expect(slideMark(panel())).toBe('back')
+
+      openHistory()
+      expect(slideMark(panel())).toBe('in')
+
+      fireEvent.click(within(panel()).getByRole('button', { name: ptBR.map.closeHistory }))
+      expect(slideMark(panel())).toBe('back')
+    })
+
+    test('Salvar back to compact: "back"', async () => {
+      const t = await inForm('INSPECTED')
+
+      fireEvent.click(t.save())
+
+      await waitFor(() => expect(historyButton()).toBeTruthy())
+      expect(slideMark(panel())).toBe('back')
+    })
+
+    test('the history keeps its layout: the list is inside the content box, still the only list', async () => {
+      await setup((store) => confirmedSite(store, CAPTURED_HISTORY))
+      openHistory()
+
+      const box = panel().querySelector('.site-panel__content')
+      expect(box?.parentElement).toBe(panel())
+      expect(box?.contains(within(panel()).getByRole('list'))).toBe(true)
+      expect(panel().querySelectorAll('ul')).toHaveLength(1)
+    })
   })
 })

@@ -1,22 +1,24 @@
-import { useState } from 'react'
-import type { CommandOutcome, DateOutcome } from '../core/localCommands'
+import { useEffect, useRef, useState } from 'react'
+import type { DateOutcome, RecordOutcome } from '../core/localCommands'
 import type { LocalSpecies } from '../core/localStore'
 import { ptBR } from './i18n/pt-BR'
 import { speciesOptions } from './speciesOptions'
 
 // "Identificar espécie" on a capture row of the full history without a valid identification
 // (decisions N1 and N1-b of slice F3-3b; the caller decides when to show it): a chip that opens
-// a species picker under it, on the row (slice F5-2a). The chip stays while the picker is open,
-// and tapping it again is "Cancelar". Who decides whether the identification is possible is
-// checkNewEvent inside recordEvent, never this component. The caller keys the row by event id,
-// so another capture starts closed. No date: an identification is dated now (decision N2). A row
-// shows one action at a time (CC1): onActiveChange tells the row when this one opens or closes.
+// a species picker under it, on the row (slice F5-2a). While the picker is open it takes the
+// chip's place (CC3 of slice F5-2b), like the delete confirmation takes the trash button's: it
+// closes only by its "Cancelar" or a queued save. Who decides whether the identification is
+// possible is checkNewEvent inside recordEvent, never this component. The caller keys the row by
+// event id, so another capture starts closed. No date: an identification is dated now (decision
+// N2). A row shows one action at a time (CC1): onActiveChange tells the row when this one opens
+// or closes.
 
 interface IdentifyActionsProps {
   /** The catalogue as the view has it; the picker shows it in speciesOptions order. */
   species: readonly LocalSpecies[]
   /** Runs commands.recordEvent for this capture with the site of the view at the moment of the tap. */
-  onIdentify: (speciesId: string) => Promise<CommandOutcome | DateOutcome>
+  onIdentify: (speciesId: string) => Promise<RecordOutcome | DateOutcome>
   /** Called whenever the step moves between idle and anything else (active = not idle). */
   onActiveChange?: (active: boolean) => void
 }
@@ -54,17 +56,31 @@ function IdentifyActions({ species, onIdentify, onActiveChange }: IdentifyAction
   // '' = nothing chosen yet. There is no "Ainda não sei": an IDENTIFIED requires a species.
   const [speciesId, setSpeciesId] = useState('')
   const [failure, setFailure] = useState<Failure | null>(null)
+  const chipRef = useRef<HTMLButtonElement>(null)
+  // Set by "Cancelar" only: the chip it brings back gets the focus, which was on the picker that
+  // is gone. Consumed in the effect below, once the chip is in the page again. Never set on a
+  // queued save (the row then has no chip: the view has the identification) nor on mount.
+  const focusChip = useRef(false)
+
+  useEffect(() => {
+    if (step !== 'idle' || !focusChip.current) return
+    focusChip.current = false
+    chipRef.current?.focus()
+  }, [step])
 
   async function save() {
     setStep('saving')
     setFailure(null)
-    let outcome: CommandOutcome | DateOutcome | 'failed'
+    let outcome: RecordOutcome | DateOutcome | 'failed'
     try {
       outcome = await onIdentify(speciesId)
     } catch {
       outcome = 'failed'
     }
-    switch (outcome) {
+    // A refused sequence is 'invalidSequence' here whatever its reason (DD3 of slice F5-2b): the
+    // reasons speak of a date, and an identification has none (it is dated now), so it keeps
+    // its own text.
+    switch (typeof outcome === 'object' ? outcome.kind : outcome) {
       case 'queued':
         // Closed: the capture row shows the new species by itself, from the view (and, now
         // identified, the caller no longer shows this chip).
@@ -73,8 +89,10 @@ function IdentifyActions({ species, onIdentify, onActiveChange }: IdentifyAction
         return
       // Anything else keeps the picker open with the choice, and says so on the row.
       case 'invalidSequence':
+        setFailure('invalidSequence')
+        break
       case 'dateOutOfRange':
-        setFailure(outcome)
+        setFailure('dateOutOfRange')
         break
       case 'notReady':
       case 'failed':
@@ -88,32 +106,30 @@ function IdentifyActions({ species, onIdentify, onActiveChange }: IdentifyAction
   const saving = step === 'saving'
   return (
     <>
-      {/* Disabled while saving, like Cancelar: tapping it while open is Cancelar. */}
-      <button
-        type="button"
-        className="identify__chip"
-        aria-expanded={open}
-        disabled={saving}
-        onClick={() => {
-          if (open) {
-            setStep('idle')
-            onActiveChange?.(false)
-            return
-          }
-          setSpeciesId('')
-          setFailure(null)
-          setStep('choosing')
-          onActiveChange?.(true)
-        }}
-      >
-        <PlusIcon />
-        {ptBR.sites.identifyAction}
-      </button>
+      {/* Only while closed: the picker takes its place. No disabled: it is never shown while saving. */}
+      {!open && (
+        <button
+          ref={chipRef}
+          type="button"
+          className="identify__chip"
+          onClick={() => {
+            setSpeciesId('')
+            setFailure(null)
+            setStep('choosing')
+            onActiveChange?.(true)
+          }}
+        >
+          <PlusIcon />
+          {ptBR.sites.identifyAction}
+        </button>
+      )}
       {open && (
         <div className="identify">
           <label className="identify__field">
             {ptBR.sites.speciesLabel}
-            <select value={speciesId} onChange={(event) => setSpeciesId(event.target.value)}>
+            {/* autoFocus: the picker mounts only when the user opens it (never with the row, never
+                again on a failure, which keeps it mounted), and the chip that had the focus is gone. */}
+            <select autoFocus value={speciesId} onChange={(event) => setSpeciesId(event.target.value)}>
               <option value="">{ptBR.sites.chooseSpecies}</option>
               {speciesOptions(species).map((option) => (
                 <option key={option.id} value={option.id}>
@@ -137,6 +153,7 @@ function IdentifyActions({ species, onIdentify, onActiveChange }: IdentifyAction
               className="identify__cancel"
               disabled={saving}
               onClick={() => {
+                focusChip.current = true
                 setStep('idle')
                 onActiveChange?.(false)
               }}

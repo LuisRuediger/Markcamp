@@ -1,7 +1,8 @@
 import { toLocalInputValue, type DateChoice } from './dateTime'
 import { ptBR } from './i18n/pt-BR'
 
-// The date link of the New site and Record screens (one component, so the two cannot drift).
+// The date link of the New site panel and the site panel's form (one component, so the two
+// cannot drift).
 // Closed means "now, at save time"; "alterar data e hora" opens a datetime-local input and
 // "usar agora" closes it again. The parent keeps the choice and reads it with chosenInstant.
 

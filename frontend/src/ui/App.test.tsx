@@ -576,14 +576,14 @@ describe('navigation', () => {
     zoomIn()
     expect(tileZoom()).toBe(18)
 
-    // Through the panel, its history, the Record screen and back.
+    // Through the panel, its history, its form and back.
     click('Isca 1, Armada')
     click(ptBR.map.panelHistory)
     click(ptBR.map.closeHistory)
     click(ptBR.sites.eventTypes.INSPECTED)
     expect(recordHeading()).toBeTruthy()
-    back()
-    await screen.findByText('Apiário · 2 iscas')
+    click(ptBR.projects.cancel)
+    expect(compactPanelShown()).toBe(true)
     expect(tileZoom()).toBe(18)
 
     // Through Projects and Mapa.
@@ -939,63 +939,88 @@ describe('navigation', () => {
     })
   })
 
-  describe('the Record screen, opened from the site panel (slices F3-3a and F5-2a)', () => {
-    test('a type button opens Record; Voltar goes back to the map with the panel open and compact', async () => {
+  describe('the form in the site panel (slices F3-3a and F5-2b)', () => {
+    test('a type button turns the panel into the form, over the map; its X goes back to the panel, compact', async () => {
       await renderReady()
       await openPanel()
 
       click(ptBR.sites.eventTypes.INSPECTED)
       expect(recordHeading()).toBeTruthy()
-      expect(mapShown()).toBe(false)
+      expect(mapShown()).toBe(true)
 
-      back()
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      click(ptBR.projects.cancel)
       expect(recordHeading()).toBeNull()
       expect(compactPanelShown()).toBe(true)
     })
 
-    test('opened from the full history\'s compact side, Record comes back compact, not to the history', async () => {
-      await renderReady()
-      await openPanel()
-      click(ptBR.map.panelHistory)
-      click(ptBR.map.closeHistory)
-
-      click(ptBR.sites.eventTypes.INSPECTED)
-      back()
-
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
-      expect(compactPanelShown()).toBe(true)
-    })
-
-    test("'queued' on Record goes back to the map with the panel open and compact", async () => {
+    test("'queued' goes back to the panel, compact, on the map", async () => {
       const { local } = await renderReady()
       await openPanel()
       click(ptBR.sites.eventTypes.INSPECTED)
-      await screen.findByRole('heading', { name: 'Registrar inspeção' })
 
       click(ptBR.sites.save)
 
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
-      expect(compactPanelShown()).toBe(true)
+      await vi.waitFor(() => expect(compactPanelShown()).toBe(true))
+      expect(mapShown()).toBe(true)
       expect(local.submit).toHaveBeenCalledOnce()
       expect(local.submit.mock.calls[0]?.[0]).toMatchObject({ kind: 'recordEvent', baitSiteId: 's-1', type: 'INSPECTED' })
     })
 
-    test('from a site opened on the Lista, Record then Voltar goes back to the map with its panel', async () => {
+    test('from a site opened on the Lista: the form, then Cancelar, back to its panel', async () => {
       await renderReady()
       await openList()
       click('Isca 1')
       await screen.findByText('Apiário · 2 iscas')
 
       click(ptBR.sites.eventTypes.INSPECTED)
-      back()
+      click(ptBR.projects.cancel)
 
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
       expect(compactPanelShown()).toBe(true)
       expect(listHeading()).toBeNull()
     })
 
-    test('a new ready snapshot starts at Projects, even from Record', async () => {
+    test('(n6) the bar\'s Mapa keeps the form, with what was chosen', async () => {
+      await renderReady()
+      await openPanel()
+      click(ptBR.sites.eventTypes.INSPECTED)
+      click(ptBR.sites.changeDate)
+      fireEvent.change(screen.getByLabelText(ptBR.sites.dateLabel), { target: { value: '2026-11-05T08:15' } })
+
+      click(ptBR.nav.map)
+
+      expect(recordHeading()).toBeTruthy()
+      expect(screen.getByLabelText<HTMLInputElement>(ptBR.sites.dateLabel).value).toBe('2026-11-05T08:15')
+    })
+
+    test('(n6) Lista discards it with the panel (Y8): back on Mapa, no panel; the site opens compact', async () => {
+      await renderReady()
+      await openPanel()
+      click(ptBR.sites.eventTypes.INSPECTED)
+
+      click(ptBR.nav.list)
+      await screen.findByText('Isca 2')
+      click(ptBR.nav.map)
+      await screen.findByText('Apiário · 2 iscas')
+
+      expect(recordHeading()).toBeNull()
+      expect(sitePanel()).toBeNull()
+      click('Isca 1, Armada')
+      expect(compactPanelShown()).toBe(true)
+    })
+
+    test('(n6) "+" discards it: the panel closes and New site opens', async () => {
+      await renderReady()
+      await openPanel()
+      click(ptBR.sites.eventTypes.INSPECTED)
+
+      click(ptBR.sites.newSite)
+
+      expect(recordHeading()).toBeNull()
+      expect(sitePanel()).toBeNull()
+      expect(newSiteHeading()).toBeTruthy()
+    })
+
+    test('a new ready snapshot starts at Projects, even from the form', async () => {
       const { local } = await renderReady()
       await openPanel()
       click(ptBR.sites.eventTypes.INSPECTED)
@@ -1013,20 +1038,15 @@ describe('navigation', () => {
       expect(await screen.findByText(ptBR.projects.empty)).toBeTruthy()
     })
 
-    test('no sync bar, no Sair and no bottom bar on Record', async () => {
+    test('no sync bar and no Sair with the form open; the bottom bar stays', async () => {
       await renderReady()
-      const anyShown = () =>
-        [
-          screen.queryByRole('button', { name: ptBR.sync.syncNow }),
-          screen.queryByRole('status'),
-          screen.queryByRole('button', { name: ptBR.home.signOut }),
-          screen.queryByRole('navigation'),
-        ].some((element) => element !== null)
-
       await openPanel()
       click(ptBR.sites.eventTypes.INSPECTED)
+
       expect(recordHeading()).toBeTruthy()
-      expect(anyShown()).toBe(false)
+      expect(screen.queryByRole('button', { name: ptBR.sync.syncNow })).toBeNull()
+      expect(screen.queryByRole('button', { name: ptBR.home.signOut })).toBeNull()
+      expect(screen.getByRole('navigation')).toBeTruthy()
     })
   })
 

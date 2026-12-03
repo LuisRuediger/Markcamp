@@ -188,11 +188,14 @@ describe('recordEvent', () => {
     expect(submit.mock.calls[0]?.[0]).toMatchObject({ type: 'CAPTURED', occurredAt: day(2), speciesId: 'sp-1', identifiedEventId: null })
   })
 
-  test('past-dated, invalid in its place but valid at the end: invalidSequence, nothing submitted', async () => {
+  test('past-dated, invalid in its place but valid at the end: refused (not allowed, ARMED since the INSTALLED), nothing submitted', async () => {
     const { submit, commands } = setup()
 
     // In its place: INSTALLED, LOST (from ARMED). At the end it would follow the CAPTURED.
-    await expect(commands.recordEvent(P, captured(), { type: 'LOST', occurredAt: day(2) })).resolves.toBe('invalidSequence')
+    await expect(commands.recordEvent(P, captured(), { type: 'LOST', occurredAt: day(2) })).resolves.toEqual({
+      kind: 'invalidSequence',
+      reason: { kind: 'notAllowed', status: 'ARMED', since: day(1) },
+    })
 
     expect(submit).not.toHaveBeenCalled()
   })
@@ -206,10 +209,49 @@ describe('recordEvent', () => {
     expect(submit.mock.calls[0]?.[0]).toMatchObject({ kind: 'recordEvent', type: 'ACTIVITY', occurredAt: day(2) })
   })
 
-  test('impossible now (ACTIVITY on a CAPTURED site): invalidSequence, nothing submitted', async () => {
+  test('impossible now (ACTIVITY on a CAPTURED site): refused (not allowed, CAPTURED since the capture), nothing submitted', async () => {
     const { submit, commands } = setup()
 
-    await expect(commands.recordEvent(P, captured(), { type: 'ACTIVITY', occurredAt: null })).resolves.toBe('invalidSequence')
+    await expect(commands.recordEvent(P, captured(), { type: 'ACTIVITY', occurredAt: null })).resolves.toEqual({
+      kind: 'invalidSequence',
+      reason: { kind: 'notAllowed', status: 'CAPTURED', since: day(3) },
+    })
+
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  // (r2) DD3 of slice F5-2b: the refusal carries checkNewEvent's reason; baitSiteRules' tests
+  // cover each reason's data.
+  test('(r2) dated before the installation: refused with the INSTALLED\'s date, nothing submitted', async () => {
+    const { submit, commands } = setup()
+
+    await expect(
+      commands.recordEvent(P, captured(), { type: 'CAPTURED', speciesId: null, occurredAt: instant('2026-10-30T10:00:00Z') }),
+    ).resolves.toEqual({ kind: 'invalidSequence', reason: { kind: 'beforeInstallation', installedAt: day(1) } })
+
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  test('(r2) fits at its date but breaks a later event: refused naming that event, nothing submitted', async () => {
+    const { submit, commands } = setup()
+
+    // In its place: INSTALLED, REMOVED (the site empty), then the CAPTURED of day 3 from EMPTY.
+    await expect(commands.recordEvent(P, captured(), { type: 'REMOVED', occurredAt: day(2) })).resolves.toEqual({
+      kind: 'invalidSequence',
+      reason: { kind: 'breaksLater', type: 'CAPTURED', occurredAt: day(3) },
+    })
+
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  test('(r2) on a site whose history is already invalid: refused with no reason, nothing submitted', async () => {
+    const { submit, commands } = setup()
+    const invalid = siteWith(event('e-1', 'INSTALLED', day(1)), event('e-2', 'LOST', day(2)))
+
+    await expect(commands.recordEvent(P, invalid, { type: 'INSPECTED', occurredAt: null })).resolves.toEqual({
+      kind: 'invalidSequence',
+      reason: null,
+    })
 
     expect(submit).not.toHaveBeenCalled()
   })
@@ -283,7 +325,7 @@ describe('date window (decision L8 of slice F3-3a)', () => {
     const { submit, commands } = setup()
     const captured = siteWith(event('e-1', 'INSTALLED', day(1)), event('e-3', 'CAPTURED', day(3)))
     // ACTIVITY after a CAPTURED is an invalid sequence at any later date.
-    expect(await commands.recordEvent(P, captured, { type: 'ACTIVITY', occurredAt: null })).toBe('invalidSequence')
+    expect(await commands.recordEvent(P, captured, { type: 'ACTIVITY', occurredAt: null })).toMatchObject({ kind: 'invalidSequence' })
 
     await expect(commands.recordEvent(P, captured, { type: 'ACTIVITY', occurredAt: AFTER_NOW })).resolves.toBe('dateOutOfRange')
 

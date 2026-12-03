@@ -1,5 +1,5 @@
 import type { BaitSiteEventType } from './baitSiteStateMachine'
-import { checkNewEvent, checkVoid } from './baitSiteRules'
+import { checkNewEvent, checkVoid, type SequenceRefusal } from './baitSiteRules'
 import { toHistoryInstant, type HistoryInstant } from './historyOrder'
 import type { BaitSiteView } from './localMerge'
 import type { LocalSession, SubmitOutcome } from './localSession'
@@ -15,9 +15,21 @@ import type { IdGenerator } from './ports'
 // the user is still at the site. The site is the view the screen shows, not read again here:
 // with one user it is at most one tick old, and if it were stale the server still checks and
 // the item comes back rejected, never lost.
+// A refused event carries why (decision DD3 of slice F5-2b): the SequenceRefusal that
+// checkNewEvent returned, passed on as it is, so the reason is the one of the check that refused
+// it (with the id born here), never computed again by the screen. A refused void carries no reason.
 
-/** 'invalidSequence': the check on the device refused it and nothing was submitted. */
+/**
+ * voidEvent's outcome. 'invalidSequence': the check on the device refused the void and nothing
+ * was submitted; no reason with it. recordEvent's refusal is the object of RecordOutcome instead.
+ */
 export type CommandOutcome = SubmitOutcome | 'invalidSequence'
+
+/**
+ * recordEvent's outcome. A SequenceRefusal: the check on the device refused the event and
+ * nothing was submitted; it carries checkNewEvent's reason (null when there is none to give).
+ */
+export type RecordOutcome = SubmitOutcome | SequenceRefusal
 
 /** 'dateOutOfRange': occurredAt is before 2000-01-01 or after now on the device clock; nothing was submitted. */
 export type DateOutcome = 'dateOutOfRange'
@@ -52,13 +64,13 @@ export interface LocalCommands {
   createBaitSite(site: NewBaitSite): Promise<SubmitOutcome | DateOutcome>
   /**
    * Checks the date window first, then the site's history with the new event in its place;
-   * 'dateOutOfRange' or 'invalidSequence' submits nothing.
+   * 'dateOutOfRange' or a SequenceRefusal (checkNewEvent's own, with its reason) submits nothing.
    */
   recordEvent(
     projectId: string,
     site: BaitSiteView,
     event: NewEvent & { readonly occurredAt: HistoryInstant | null },
-  ): Promise<CommandOutcome | DateOutcome>
+  ): Promise<RecordOutcome | DateOutcome>
   /**
    * Checks the site's history without the event; 'invalidSequence' submits nothing. Rejects
    * when eventId is not in site.events: a programming error, the screen only offers events it shows.
@@ -139,9 +151,9 @@ export function createLocalCommands(
       const eventId = ids.newId()
       const occurredAt = occurredAtOrNow(event.occurredAt)
       const { speciesId, identifiedEventId } = typedFields(event)
-      if (checkNewEvent(site, { id: eventId, type: event.type, occurredAt, identifiedEventId }) !== 'ok') {
-        return 'invalidSequence'
-      }
+      const check = checkNewEvent(site, { id: eventId, type: event.type, occurredAt, identifiedEventId })
+      // The refusal as the check gave it: its reason was read with this id in place.
+      if (check.kind !== 'ok') return check
       return local.submit({
         kind: 'recordEvent',
         projectId,

@@ -335,8 +335,107 @@ describe('checkNewEvent and checkVoid', () => {
   const site = siteWith([event('e-1', 'INSTALLED', day(1)), event('e-3', 'CAPTURED', day(3))])
 
   test('checkNewEvent places the event by history order', () => {
-    expect(checkNewEvent(site, { id: 'n', type: 'ACTIVITY', identifiedEventId: null, occurredAt: day(2) })).toBe('ok')
-    expect(checkNewEvent(site, { id: 'n', type: 'ACTIVITY', identifiedEventId: null, occurredAt: day(4) })).toBe('invalidSequence')
+    expect(checkNewEvent(site, { id: 'n', type: 'ACTIVITY', identifiedEventId: null, occurredAt: day(2) })).toEqual({ kind: 'ok' })
+    expect(checkNewEvent(site, { id: 'n', type: 'ACTIVITY', identifiedEventId: null, occurredAt: day(4) })).toMatchObject({
+      kind: 'invalidSequence',
+    })
+  })
+
+  describe('(r1) the reason of a refusal (decision DD3 of slice F5-2b)', () => {
+    const newEvent = (type: BaitSiteEventType, occurredAt: HistoryInstant) => ({ id: 'n', type, identifiedEventId: null, occurredAt })
+
+    test('a capture dated before the INSTALLED: before the installation, with its date', () => {
+      const armed = siteWith([event('e-1', 'INSTALLED', day(3))])
+
+      expect(checkNewEvent(armed, newEvent('CAPTURED', day(1)))).toEqual({
+        kind: 'invalidSequence',
+        reason: { kind: 'beforeInstallation', installedAt: day(3) },
+      })
+    })
+
+    test('a capture dated before the first INSTALLED of a site installed again: the first one\'s date', () => {
+      const again = siteWith([
+        event('e-1', 'INSTALLED', day(3)),
+        event('e-2', 'REMOVED', day(4)),
+        event('e-3', 'INSTALLED', day(6)),
+      ])
+
+      expect(checkNewEvent(again, newEvent('CAPTURED', day(1)))).toEqual({
+        kind: 'invalidSequence',
+        reason: { kind: 'beforeInstallation', installedAt: day(3) },
+      })
+    })
+
+    test('a capture dated after a COLLECTED: not allowed, EMPTY since the COLLECTED', () => {
+      const collected = siteWith([
+        event('e-1', 'INSTALLED', day(1)),
+        event('e-2', 'CAPTURED', day(2)),
+        event('e-3', 'COLLECTED', day(3)),
+      ])
+
+      expect(checkNewEvent(collected, newEvent('CAPTURED', day(4)))).toEqual({
+        kind: 'invalidSequence',
+        reason: { kind: 'notAllowed', status: 'EMPTY', since: day(3) },
+      })
+    })
+
+    test('a LOST dated between the INSTALLED and a later CAPTURED: not allowed, ARMED since the INSTALLED', () => {
+      expect(checkNewEvent(site, newEvent('LOST', day(2)))).toEqual({
+        kind: 'invalidSequence',
+        reason: { kind: 'notAllowed', status: 'ARMED', since: day(1) },
+      })
+    })
+
+    test('an INSPECTED between: the "since" skips it (it changes no status)', () => {
+      const inspected = siteWith([
+        event('e-1', 'INSTALLED', day(1)),
+        event('e-2', 'INSPECTED', day(2)),
+        event('e-3', 'CAPTURED', day(4)),
+      ])
+
+      expect(checkNewEvent(inspected, newEvent('LOST', day(3)))).toEqual({
+        kind: 'invalidSequence',
+        reason: { kind: 'notAllowed', status: 'ARMED', since: day(1) },
+      })
+    })
+
+    test('a COLLECTED between a CAPTURED and a later LOST: breaks a later event, the LOST', () => {
+      const lost = siteWith([
+        event('e-1', 'INSTALLED', day(1)),
+        event('e-2', 'CAPTURED', day(2)),
+        event('e-3', 'LOST', day(5)),
+      ])
+
+      expect(checkNewEvent(lost, newEvent('COLLECTED', day(3)))).toEqual({
+        kind: 'invalidSequence',
+        reason: { kind: 'breaksLater', type: 'LOST', occurredAt: day(5) },
+      })
+    })
+
+    test('a capture between a REMOVED and the second INSTALLED: not allowed, EMPTY since the REMOVED', () => {
+      const again = siteWith([
+        event('e-1', 'INSTALLED', day(1)),
+        event('e-2', 'REMOVED', day(2)),
+        event('e-3', 'INSTALLED', day(5)),
+      ])
+
+      expect(checkNewEvent(again, newEvent('CAPTURED', day(3)))).toEqual({
+        kind: 'invalidSequence',
+        reason: { kind: 'notAllowed', status: 'EMPTY', since: day(2) },
+      })
+    })
+
+    test('an invalid site history: the plain refusal, no reason', () => {
+      const invalid = siteWith([event('e-1', 'INSTALLED', day(1)), event('e-2', 'LOST', day(2))])
+
+      expect(checkNewEvent(invalid, newEvent('INSPECTED', day(3)))).toEqual({ kind: 'invalidSequence', reason: null })
+    })
+
+    test('a site with every event voided: the plain refusal (no installation to name)', () => {
+      const empty = siteWith([])
+
+      expect(checkNewEvent(empty, newEvent('INSPECTED', day(3)))).toEqual({ kind: 'invalidSequence', reason: null })
+    })
   })
 
   test("checkVoid: 'ok', 'invalidSequence' and 'notFound'", () => {

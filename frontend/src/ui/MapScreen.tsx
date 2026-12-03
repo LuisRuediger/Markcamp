@@ -8,13 +8,13 @@ import {
   type PointerEvent,
   type SyntheticEvent,
 } from 'react'
-import type { RecordableType } from '../core/baitSiteRules'
 import type { LocalCommands } from '../core/localCommands'
 import type { BaitSiteView, ProjectListEntry, ProjectView } from '../core/localMerge'
 import type { LocalSession } from '../core/localSession'
 import type { LocalSpecies, Observable } from '../core/localStore'
 import type { GeolocationPort, HeadingPort } from '../core/ports'
 import { ptBR } from './i18n/pt-BR'
+import { canRecord } from './map/canRecord'
 import CompassButton from './map/CompassButton'
 import type { CompassPermission } from './map/compassPermission'
 import { declinationDeg } from './map/declination'
@@ -37,10 +37,12 @@ import { usePosition } from './map/usePosition'
 // screens that have it. While it is open (and the page is visible) it watches the device's
 // position, kept in memory only (slice F4-3), and, while the compass is on and allowed, the
 // device's heading (slices F4-5 and F5-1). Tapping a site opens its panel over the map (slice
-// F4-7), where everything about the site happens, its full history included (slice F5-2a); the
-// open site is App's state, so it survives a trip to Record. Either panel, the site's or a
-// stack's, pans the map when it covers what was tapped (Y7, Y7-b); a site opened from the
-// Lista is brought into the middle of the map instead (AA5). New site is a mode of this map
+// F4-7), where everything about the site happens, its full history (slice F5-2a) and the form
+// that records an event (slice F5-2b) included; the open site is App's state. While the form is
+// open the panel stays: a press on the map does not close it, and tapping another site or a
+// stack only says to save or cancel first (BB2-b). Either panel, the site's or a stack's, pans
+// the map when it covers what was tapped (Y7, Y7-b); a site opened from the Lista is brought
+// into the middle of the map instead (AA5). New site is a mode of this map
 // (decision C3-b of slice F5-1): a fixed crosshair, the user drags the map under it, and a
 // panel at the bottom saves the point under the crosshair; sites are shown but cannot be
 // tapped meanwhile.
@@ -49,7 +51,7 @@ import { usePosition } from './map/usePosition'
 const NOTICE_MS = 6000
 
 /** One notice at a time, in the same spot; a new one replaces the one shown. */
-type MapNotice = 'locationBlocked' | CompassNotice
+type MapNotice = 'locationBlocked' | 'finishRecord' | CompassNotice
 
 /**
  * The New site panel at rest (date closed, no alert), from the mockup: its bottom offset and
@@ -89,6 +91,7 @@ function onTheMap(target: EventTarget | null): boolean {
 
 const NOTICE_TEXT = {
   locationBlocked: ptBR.map.locationBlocked,
+  finishRecord: ptBR.map.finishRecord,
   compassDenied: ptBR.map.compassDenied,
   compassMissing: ptBR.map.compassMissing,
   compassLandscape: ptBR.map.compassLandscape,
@@ -113,8 +116,6 @@ export interface MapScreenProps {
   openSiteFromList: boolean
   /** The site opened from the Lista was brought into view: App forgets where it came from. */
   onOpenSiteShown: () => void
-  /** A type button of the site panel: the Record screen, coming back to this map. */
-  onRecord: (baitSiteId: string, type: RecordableType) => void
   /** Watched while this screen is mounted and the page is visible. */
   geolocation: GeolocationPort
   /** Listened to while the compass is on and allowed, this screen is mounted, the page visible and the screen in portrait. */
@@ -131,7 +132,7 @@ export interface MapScreenProps {
   newSite: { readonly suggestedName: string } | null
   /** Closes the mode: the X, Escape, or the site saved. */
   onNewSiteClose: () => void
-  /** createBaitSite from the New site panel; voidEvent and recordEvent from the site panel's history. */
+  /** createBaitSite from the New site panel; voidEvent and recordEvent from the site panel (its history and its form). */
   commands: Pick<LocalCommands, 'createBaitSite' | 'recordEvent' | 'voidEvent'>
   /** A site's rejection, fixed from the site panel. */
   local: Pick<LocalSession, 'retry' | 'discard'>
@@ -223,7 +224,6 @@ function ProjectMap({
   onOpenSiteChange,
   openSiteFromList,
   onOpenSiteShown,
-  onRecord,
 }: ProjectMapProps) {
   // Same arrays while the sites do not change: the map then has nothing to synchronise, and
   // the grouping runs only when the sites change, never on a zoom or a pan (slice F4-6).
@@ -312,14 +312,41 @@ function ProjectMap({
     mapRef.current?.placeAt(reading.latitude, reading.longitude, AIM_ZOOM, point.x, point.y)
   }, [aiming, reading])
 
+  // The site panel's form (slice F5-2b): open while the panel says so (onRecordingChange) and
+  // it is still that site's panel. Cleared whenever the shown site changes (below), so another
+  // site, or the same one removed by a sync and opened again, starts without it; and whenever
+  // the shown site cannot record (canRecord), because the panel then closes its form by itself
+  // (DD1) without telling: cleared, not only ignored, so a rejection resolved later, with the
+  // panel compact, does not count the form as open again.
+  const [recordingSiteId, setRecordingSiteId] = useState<string | null>(null)
+
+  // The open site's panel (slice F4-7): the site among the current ones. Its element on the map
+  // is its marker, or the stack it is in. One panel at a time: opening either closes the other.
+  // While aiming, none (App closes it when the mode opens; this keeps it closed).
+  const foundSite = openSiteId === null ? undefined : baitSites.find((candidate) => candidate.id === openSiteId)
+  const openSite = aiming ? undefined : foundSite
+  const shownSiteId = openSite?.id ?? null
+  // Adjusted while rendering, like the landscape notice below, not in an effect.
+  const [seenShownSiteId, setSeenShownSiteId] = useState(shownSiteId)
+  if (seenShownSiteId !== shownSiteId) {
+    setSeenShownSiteId(shownSiteId)
+    setRecordingSiteId(null)
+  }
+  if (recordingSiteId !== null && openSite !== undefined && !canRecord(openSite, project)) setRecordingSiteId(null)
+  const recording = shownSiteId !== null && recordingSiteId === shownSiteId
+
   // The iOS keyboard (slice F5-1): iOS does not shrink the page when it opens, the visual
   // viewport does. While aiming, the panel, the centre button, a notice and Leaflet's bottom
   // controls rise by --keyboard-lift (styles.css); the map and the crosshair never move. Set
   // on the element, not in React state: it changes on every frame of the keyboard's animation.
+  // Also while the site panel's form is open (BB4 of slice F5-2b; that the iOS select wheel and
+  // date picker shrink the visual viewport like the keyboard is still to be checked on the
+  // iPhone: if they do not, the lift stays 0): the panel and Leaflet's bottom controls rise.
+  const lifted = aiming || recording
   useEffect(() => {
     const main = mainRef.current
     const viewport = window.visualViewport ?? null
-    if (!aiming || main === null || viewport === null) return
+    if (!lifted || main === null || viewport === null) return
     const apply = () => {
       const lift = keyboardLift(main.getBoundingClientRect().bottom, viewport.offsetTop + viewport.height)
       main.style.setProperty('--keyboard-lift', `${lift}px`)
@@ -332,7 +359,7 @@ function ProjectMap({
       viewport.removeEventListener('scroll', apply)
       main.style.removeProperty('--keyboard-lift')
     }
-  }, [aiming])
+  }, [lifted])
 
   // The notices: "location blocked" only after a tap on the centre button, the compass ones
   // from the compass. Each for 6 s or until the next press on the screen outside the centre
@@ -388,11 +415,6 @@ function ProjectMap({
   // Adjusted while rendering, like the landscape notice above, not in an effect.
   if (openIds !== null && (aiming || openSites.length < 2)) setOpenIds(null)
 
-  // The open site's panel (slice F4-7): the site among the current ones. Its element on the map
-  // is its marker, or the stack it is in. One panel at a time: opening either closes the other.
-  // While aiming, none (App closes it when the mode opens; this keeps it closed).
-  const foundSite = openSiteId === null ? undefined : baitSites.find((candidate) => candidate.id === openSiteId)
-  const openSite = aiming ? undefined : foundSite
   const openSiteKey =
     openSite === undefined
       ? null
@@ -416,14 +438,13 @@ function ProjectMap({
     fromList.current = { openSiteFromList, onOpenSiteShown }
   })
 
-  // The panel opened, switched site, or was there on mount (back from Record): if it covers its
+  // The panel opened, switched site, or was there on mount: if it covers its
   // site, the map pans just enough to show it between the header card and the panel (Y7). A site
   // opened from the Lista is brought into the middle of that strip instead, at zoom 18 at least
   // (AA5 of slice F5-2a; 18 since CC2), once. On the shown site, not the panel's mode: opening the full
-  // history does not pan again. A passive effect, not a layout one: on mount, LeafletMap creates
+  // history or the form does not pan again. A passive effect, not a layout one: on mount, LeafletMap creates
   // the map and draws its items in its own passive effects, which run before this one (children
   // first), but after every layout effect, where the item would not be on the map yet.
-  const shownSiteId = openSite?.id ?? null
   useEffect(() => {
     if (shownSiteId === null || openSiteKey === null) return
     const main = mainRef.current
@@ -463,6 +484,11 @@ function ProjectMap({
   function handleSelectSite(id: string) {
     // While aiming, sites cannot be tapped (LeafletMap already ignores them).
     if (aiming) return
+    // While the form is open, nothing switches or closes: the user is told why (BB2-b).
+    if (recording) {
+      showNotice('finishRecord')
+      return
+    }
     // The open site again closes its panel; another site switches to it.
     setOpenIds(null)
     onOpenSiteChange(id === openSiteId ? null : id)
@@ -470,6 +496,10 @@ function ProjectMap({
 
   function handleSelectStack(ids: readonly string[]) {
     if (aiming) return
+    if (recording) {
+      showNotice('finishRecord')
+      return
+    }
     // The open stack again closes it; another stack switches to it.
     const next = openKey !== null && openKey === stackKey(ids) ? null : ids
     setOpenIds(next)
@@ -502,8 +532,9 @@ function ProjectMap({
     if (aiming) noteAimingUse(target)
     // A press outside the open panel closes it, unless it is on a map item (a site or a
     // stack): that one is left to the item's click, which closes the panel (the same item),
-    // switches (another one) or opens the other kind of panel.
-    if ((openIds !== null || openSite !== undefined) && target instanceof Node) {
+    // switches (another one) or opens the other kind of panel. Never while the site panel's
+    // form is open (AA6): the press only drags or zooms the map.
+    if ((openIds !== null || openSite !== undefined) && !recording && target instanceof Node) {
       const element = target instanceof Element ? target : target.parentElement
       const onItem = element !== null && element.closest(`[${MAP_ITEM_ATTRIBUTE}]`) !== null
       if (!onItem && openIds !== null && panelRef.current?.contains(target) !== true) setOpenIds(null)
@@ -559,7 +590,7 @@ function ProjectMap({
   return (
     <main
       ref={mainRef}
-      className={aiming ? 'map-screen map-screen--aiming' : 'map-screen'}
+      className={`map-screen${aiming ? ' map-screen--aiming' : ''}${recording ? ' map-screen--recording' : ''}`}
       onPointerDownCapture={handlePointerDownCapture}
       onWheelCapture={(event) => {
         if (aiming) noteAimingUse(event.target)
@@ -650,7 +681,7 @@ function ProjectMap({
           commands={commands}
           historyTop={historyTop}
           onClose={closeSitePanel}
-          onRecord={(type) => onRecord(openSite.id, type)}
+          onRecordingChange={(on) => setRecordingSiteId(on ? openSite.id : null)}
         />
       )}
       {newSite !== null && (
@@ -663,8 +694,14 @@ function ProjectMap({
           onSaved={onNewSiteClose}
         />
       )}
+      {/* While the form is open it covers the notice's usual place: the notice goes to the top,
+          just under the header card (BB2-b), where the full history would start. */}
       {notice !== null && (
-        <p role="status" className="map-notice">
+        <p
+          role="status"
+          className={recording ? 'map-notice map-notice--top' : 'map-notice'}
+          style={recording && historyTop !== null ? { top: historyTop } : undefined}
+        >
           {NOTICE_TEXT[notice]}
         </p>
       )}

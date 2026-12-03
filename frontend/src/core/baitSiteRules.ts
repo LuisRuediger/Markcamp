@@ -1,4 +1,11 @@
-import { BAIT_SITE_EVENT_TYPES, replay, statusAfter, type BaitSiteEventType, type ReplayEvent } from './baitSiteStateMachine'
+import {
+  BAIT_SITE_EVENT_TYPES,
+  replay,
+  statusAfter,
+  type BaitSiteEventType,
+  type BaitSiteStatus,
+  type ReplayEvent,
+} from './baitSiteStateMachine'
 import { compareHistoryOrder, sortIntoHistoryOrder, type HistoryInstant, type HistoryOrderKey } from './historyOrder'
 import type { BaitSiteView, EventView } from './localMerge'
 
@@ -96,13 +103,75 @@ export function recordableEventTypes(site: BaitSiteView): readonly RecordableTyp
 }
 
 /**
+ * Why a new event does not fit the site's history (decision DD3 of slice F5-2b), read from where
+ * replay() stopped in the same sorted list that refused it. Data only: the screen writes the text.
+ * - beforeInstallation: the event lands before the site's first INSTALLED (a history starts with
+ *   one); installedAt is that INSTALLED's occurredAt.
+ * - notAllowed: the event itself is not allowed at its place; status is the site's status just
+ *   before it, since the occurredAt of the last event before it that changes the status.
+ * - breaksLater: the event fits at its place, but a later event (its type and occurredAt) no
+ *   longer does after it.
+ */
+export type SequenceReason =
+  | { readonly kind: 'beforeInstallation'; readonly installedAt: HistoryInstant }
+  | { readonly kind: 'notAllowed'; readonly status: BaitSiteStatus; readonly since: HistoryInstant }
+  | { readonly kind: 'breaksLater'; readonly type: BaitSiteEventType; readonly occurredAt: HistoryInstant }
+
+/**
+ * A new event refused by checkNewEvent. reason is null when there is none to give: the site's
+ * own history is already invalid (then any refusal could come from it, not from the new event),
+ * or the site has no event left (every one voided), so there is no installation to name.
+ */
+export interface SequenceRefusal {
+  readonly kind: 'invalidSequence'
+  readonly reason: SequenceReason | null
+}
+
+/**
  * Whether the site's history stays valid with this event in its place by history order
  * (occurredAt, then id), not at the end. An event dated in the past may land in the middle,
- * and the server validates the history the same way (ADR 0005, rule 5).
+ * and the server validates the history the same way (ADR 0005, rule 5). A refusal carries its
+ * reason, read from this same replay: the place of an event with an equal occurredAt depends on
+ * its id, so a second computation by the screen, without the id, could disagree.
  */
-export function checkNewEvent(site: BaitSiteView, event: ReplayEvent & HistoryOrderKey): 'ok' | 'invalidSequence' {
+export function checkNewEvent(
+  site: BaitSiteView,
+  event: ReplayEvent & HistoryOrderKey,
+): { readonly kind: 'ok' } | SequenceRefusal {
   const history: readonly (ReplayEvent & HistoryOrderKey)[] = [...site.events, event]
-  return replay(sortIntoHistoryOrder(history)).valid ? 'ok' : 'invalidSequence'
+  const sorted = sortIntoHistoryOrder(history)
+  const result = replay(sorted)
+  if (result.valid) return { kind: 'ok' }
+  return { kind: 'invalidSequence', reason: site.replay.valid ? sequenceReason(sorted, sorted.indexOf(event), result.firstInvalidIndex) : null }
+}
+
+/**
+ * The reason, for a site whose own history is valid: the events before the new one are the
+ * site's, unchanged, so replay() cannot stop before it. null if it did anyway, or when there is
+ * no installation to name (an empty history: every event voided).
+ */
+function sequenceReason(
+  sorted: readonly (ReplayEvent & HistoryOrderKey)[],
+  index: number,
+  firstInvalidIndex: number,
+): SequenceReason | null {
+  if (firstInvalidIndex > index) {
+    const later = sorted[firstInvalidIndex]
+    return later === undefined ? null : { kind: 'breaksLater', type: later.type, occurredAt: later.occurredAt }
+  }
+  if (firstInvalidIndex < index) return null
+  if (index === 0) {
+    // The site's first event, now right after the new one: its INSTALLED (a valid history starts
+    // with one). The first, not the latest: a site installed again is only "before the
+    // installation" before the first.
+    const installation = sorted[1]
+    return installation === undefined ? null : { kind: 'beforeInstallation', installedAt: installation.occurredAt }
+  }
+  const before = sorted.slice(0, index)
+  const status = replay(before)
+  const since = before.findLast((candidate) => statusAfter(candidate.type) !== null)
+  if (!status.valid || since === undefined) return null
+  return { kind: 'notAllowed', status: status.status, since: since.occurredAt }
 }
 
 /**

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { isIdentified, recordableEventTypes, type RecordableType } from '../../core/baitSiteRules'
 import { statusAfter } from '../../core/baitSiteStateMachine'
 import type { LocalCommands } from '../../core/localCommands'
@@ -12,25 +12,44 @@ import { eventLines, eventSummary, rejectionText, siteSummary } from '../siteTex
 import StatusMark from '../StatusMark'
 import { STATUS_MARK_MODIFIER } from '../statusMarkModifier'
 import VoidActions from '../VoidActions'
+import { canRecord } from './canRecord'
+import RecordForm from './RecordForm'
 import { Chevron, CloseIcon } from './StackPanel'
 
 // One bait site over the map (slice F4-7, decisions Y3 and Y10), where everything about a site
 // happens (slice F5-2a, decision C2-b: there is no Site screen). A card at the bottom of the
-// map, above the attribution, like the stack panel, in two modes kept in memory only:
+// map, above the attribution, like the stack panel, in three modes kept in memory only:
 // - compact: the status, the site's rejection with "Tentar de novo" and "Descartar" (AA2), the
-//   type buttons (each opens the Record screen, which comes back to the map with this panel
-//   open), the last two records (read only) and "Ver histórico completo";
+//   type buttons (each opens the form), the last two records (read only) and "Ver histórico
+//   completo";
 // - history (AA3): the panel grows up to just under the header card; the title, the status and
 //   the rejection stay at the top and only the timeline of every record scrolls, each row with
 //   the trash button (AA10) and, on a capture without a valid identification, "Identificar
 //   espécie" (N1). Deleting and identifying happen only here (AA4). A row shows one action at a
-//   time (CC1): while one is under way, the other is hidden on that row.
-// The X and Escape go back to compact from the history, and close the panel from compact. The
-// map screen keys the panel by site, so another site, a sync that removes it, Record and back,
-// or leaving the map all start compact. Its writes: commands.voidEvent, commands.recordEvent
-// (an identification), local.retry and local.discard.
+//   time (CC1): while one is under way, the other is hidden on that row;
+// - record (slice F5-2b, C2-b and AA6): the form for one type (RecordForm) in the same box;
+//   "Salvar" (queued) and Cancelar (its X, or Escape) go back to compact. The map screen is
+//   told when they open and close it (onRecordingChange): meanwhile a press on the map keeps
+//   the panel, and another site cannot be opened (BB2-b). A rejection or an invalid history
+//   that arrives while it is open (canRecord false) also sends it back to compact, by itself
+//   and with no notice (DD1); the map screen sees that from canRecord too, not from a call.
+// The X and Escape go back to compact from the history and the form, and close the panel from
+// compact. Going in (compact to history or form) the new content slides in from the right;
+// going back, the compact content from the left (BB5, styles.css). The map screen keys the
+// panel by site, so another site, a sync that removes it, or leaving the map all start compact.
+// Its writes: commands.recordEvent (the form, and an identification), commands.voidEvent,
+// local.retry and local.discard.
 
-type Mode = 'compact' | 'history'
+type Mode =
+  | { readonly kind: 'compact' }
+  | { readonly kind: 'history' }
+  | { readonly kind: 'record'; readonly type: RecordableType }
+
+const COMPACT: Mode = { kind: 'compact' }
+const HISTORY: Mode = { kind: 'history' }
+
+/** Where the focus goes after a change of mode. A type: that type button, else the title. */
+type FocusTarget = 'title' | 'historyButton' | RecordableType
 
 interface SitePanelProps {
   projectId: string
@@ -46,7 +65,12 @@ interface SitePanelProps {
   historyTop: number | null
   /** The X and Escape in compact: the panel closes. */
   onClose: () => void
-  onRecord: (type: RecordableType) => void
+  /**
+   * The form opened (true) or closed (false): called from the handlers that do it, never on
+   * mount, and not when canRecord closes it (DD1): that happens while rendering, where a parent's
+   * state cannot be set, and the map screen derives it from canRecord itself.
+   */
+  onRecordingChange: (recording: boolean) => void
   panelRef?: Ref<HTMLElement>
 }
 
@@ -118,13 +142,20 @@ function SitePanel({
   commands,
   historyTop,
   onClose,
-  onRecord,
+  onRecordingChange,
   panelRef,
 }: SitePanelProps) {
   const titleId = useId()
   const titleRef = useRef<HTMLHeadingElement>(null)
   const historyButtonRef = useRef<HTMLButtonElement>(null)
-  const [mode, setMode] = useState<Mode>('compact')
+  const typeButtonRefs = useRef(new Map<RecordableType, HTMLButtonElement>())
+  const [mode, setMode] = useState<Mode>(COMPACT)
+  // BB5: which way the content entered on the last change of mode; none on mount (opening the
+  // panel does not slide). See the data-slide mark below for why it animates on every change.
+  const [slide, setSlide] = useState<'in' | 'back' | null>(null)
+  // Where the last change of mode sent the focus; none on mount. State, not a ref: DD1's change
+  // happens while rendering, where a ref must not be written.
+  const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null)
 
   // On open (the map screen remounts the panel for another site), focus goes to the title, so
   // a screen reader reads what opened.
@@ -132,20 +163,54 @@ function SitePanel({
     titleRef.current?.focus()
   }, [])
 
-  // A change of mode: into the history, the title (what is shown now); back to compact, the
-  // button that opened the history. Not on mount: the effect above has the focus then.
-  const shownMode = useRef<Mode>(mode)
+  // A change of mode moves the focus to what the change asked for, once the new content is in
+  // the page. Not on mount: the effect above has the focus then. Both are set only by change(),
+  // and every change changes the mode, so this runs once per change.
   useEffect(() => {
-    if (shownMode.current === mode) return
-    shownMode.current = mode
-    if (mode === 'history') titleRef.current?.focus()
-    else historyButtonRef.current?.focus()
-  }, [mode])
+    if (focusTarget === null) return
+    if (focusTarget === 'title') titleRef.current?.focus()
+    else if (focusTarget === 'historyButton') historyButtonRef.current?.focus()
+    // The button that opened the form, if the types still offer it; else the title.
+    else (typeButtonRefs.current.get(focusTarget) ?? titleRef.current)?.focus()
+  }, [mode, focusTarget])
 
-  /** The X and Escape: back to compact from the history; closed from compact. */
+  /** Every change of mode: the slide mark, the mode and where the focus goes next, together. */
+  function change(next: Mode, focus: FocusTarget) {
+    setFocusTarget(focus)
+    setSlide(next.kind === 'compact' ? 'back' : 'in')
+    setMode(next)
+  }
+
+  function openRecord(type: RecordableType) {
+    change({ kind: 'record', type }, 'title')
+    onRecordingChange(true)
+  }
+
+  /** The form's X and Escape: nothing recorded, back to compact on the button that opened it. */
+  function cancelRecord(type: RecordableType) {
+    change(COMPACT, type)
+    onRecordingChange(false)
+  }
+
+  /** queued: back to compact, on the title (the types may have changed). */
+  function savedRecord() {
+    change(COMPACT, 'title')
+    onRecordingChange(false)
+  }
+
+  /** The X and Escape: back to compact from the history or the form; closed from compact. */
   function back() {
-    if (mode === 'history') setMode('compact')
-    else onClose()
+    switch (mode.kind) {
+      case 'history':
+        change(COMPACT, 'historyButton')
+        return
+      case 'record':
+        cancelRecord(mode.type)
+        return
+      case 'compact':
+        onClose()
+        return
+    }
   }
 
   function handleKeyDown(event: KeyboardEvent) {
@@ -154,18 +219,60 @@ function SitePanel({
     back()
   }
 
+  // DD1 of slice F5-2b: the site can no longer record (a rejection on it or on its project, or an
+  // invalid history, from a sync or another tab) while the form is open, so the form goes back to
+  // compact by itself, where the rejection box says why; what was chosen in it is lost. Adjusted
+  // while rendering, like HistoryRow's reset (CC1), not in an effect: the form is never committed
+  // with a site it cannot record on. change() sets the 'back' mark and the title as the focus
+  // target, as any other way back (all three are state, so this is allowed while rendering); the
+  // focus effect moves it once compact is in the page. Not when only the form's type stopped being offered: Salvar's check says so then.
+  const recordable = canRecord(site, project)
+  if (mode.kind === 'record' && !recordable) change(COMPACT, 'title')
+
+  // The mode's content, in the box BB5 slides; the section around it does not move.
+  // The data-slide mark relies on every change of mode going to or from compact: 'in' and 'back'
+  // then alternate, so the animation name of styles.css changes on each change and the browser
+  // plays it again. A direct change between two modes other than compact would set the same mark
+  // twice in a row, and that change would not animate.
+  const content = (children: ReactNode) => (
+    <div className="site-panel__content" data-slide={slide ?? undefined}>
+      {children}
+    </div>
+  )
+
+  if (mode.kind === 'record') {
+    return (
+      <section ref={panelRef} className="site-panel site-panel--record" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
+        {content(
+          <RecordForm
+            projectId={projectId}
+            site={site}
+            type={mode.type}
+            species={species}
+            commands={commands}
+            titleId={titleId}
+            titleRef={titleRef}
+            onCancel={() => cancelRecord(mode.type)}
+            onSaved={savedRecord}
+          />,
+        )}
+      </section>
+    )
+  }
+
   // A rejected item blocks every later item of the same site (decision E2 of slice F2c), so
   // anything recorded, deleted or identified now would only pile up behind it. The project
   // first: everything in a rejected project is blocked behind it, and it is fixed on Projetos.
   const blocked = project.rejection !== null ? 'project' : site.rejection !== null ? 'site' : null
-  // In the order recordableEventTypes returns, never sorted. Empty for an invalid history: the
-  // status line already says so, and the full history's trash button is how it gets fixed.
-  const types = blocked === null ? recordableEventTypes(site) : []
+  // In the order recordableEventTypes returns, never sorted. None while canRecord is false: with
+  // a rejection (above), or an invalid history: the status line already says so, and the full
+  // history's trash button is how it gets fixed.
+  const types = recordable ? recordableEventTypes(site) : []
   // Identifying follows the type buttons, deleting does not: both hidden with a rejection, but
   // an invalid history keeps the trash button (it is how it gets fixed) and loses "Identificar
   // espécie" (an identification there would only be refused).
   const canVoid = blocked === null
-  const canIdentify = blocked === null && site.replay.valid
+  const canIdentify = recordable
 
   const alert =
     blocked === 'project' ? (
@@ -193,7 +300,7 @@ function SitePanel({
         <button
           type="button"
           className="stack-panel__close"
-          aria-label={mode === 'history' ? ptBR.map.closeHistory : ptBR.map.panelClose}
+          aria-label={mode.kind === 'history' ? ptBR.map.closeHistory : ptBR.map.panelClose}
           onClick={back}
         >
           <CloseIcon />
@@ -207,7 +314,7 @@ function SitePanel({
     </>
   )
 
-  if (mode === 'history') {
+  if (mode.kind === 'history') {
     // Newest first: the view is in history order, so reversed, never sorted.
     const history = site.events.toReversed()
     return (
@@ -219,34 +326,38 @@ function SitePanel({
         aria-labelledby={titleId}
         onKeyDown={handleKeyDown}
       >
-        {header}
-        <h3 className="site-panel__heading">{ptBR.sites.historyHeading}</h3>
-        {history.length === 0 ? (
-          <p className="site-panel__empty">{ptBR.sites.emptyHistory}</p>
-        ) : (
-          <ul className="history">
-            {history.map((event, index) => (
-              <HistoryRow
-                key={event.id}
-                site={site}
-                event={event}
-                species={species}
-                last={index === history.length - 1}
-                canVoid={canVoid}
-                canIdentify={canIdentify}
-                // site, not a copy from when the row appeared: the view as it is at the tap (N5).
-                onVoid={() => commands.voidEvent(projectId, site, event.id)}
-                onIdentify={(speciesId) =>
-                  commands.recordEvent(projectId, site, {
-                    type: 'IDENTIFIED',
-                    speciesId,
-                    identifiedEventId: event.id,
-                    occurredAt: null,
-                  })
-                }
-              />
-            ))}
-          </ul>
+        {content(
+          <>
+            {header}
+            <h3 className="site-panel__heading">{ptBR.sites.historyHeading}</h3>
+            {history.length === 0 ? (
+              <p className="site-panel__empty">{ptBR.sites.emptyHistory}</p>
+            ) : (
+              <ul className="history">
+                {history.map((event, index) => (
+                  <HistoryRow
+                    key={event.id}
+                    site={site}
+                    event={event}
+                    species={species}
+                    last={index === history.length - 1}
+                    canVoid={canVoid}
+                    canIdentify={canIdentify}
+                    // site, not a copy from when the row appeared: the view as it is at the tap (N5).
+                    onVoid={() => commands.voidEvent(projectId, site, event.id)}
+                    onIdentify={(speciesId) =>
+                      commands.recordEvent(projectId, site, {
+                        type: 'IDENTIFIED',
+                        speciesId,
+                        identifiedEventId: event.id,
+                        occurredAt: null,
+                      })
+                    }
+                  />
+                ))}
+              </ul>
+            )}
+          </>,
         )}
       </section>
     )
@@ -257,37 +368,50 @@ function SitePanel({
 
   return (
     <section ref={panelRef} className="site-panel" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
-      {header}
-      {types.length > 0 && (
-        <div>
-          <h3 className="site-panel__heading">{ptBR.sites.recordHeading}</h3>
-          <div className="site-panel__types">
-            {types.map((type) => (
-              <button key={type} type="button" className="site-panel__type" onClick={() => onRecord(type)}>
-                {ptBR.sites.eventTypes[type]}
-              </button>
-            ))}
+      {content(
+        <>
+          {header}
+          {types.length > 0 && (
+            <div>
+              <h3 className="site-panel__heading">{ptBR.sites.recordHeading}</h3>
+              <div className="site-panel__types">
+                {types.map((type) => (
+                  <button
+                    key={type}
+                    ref={(element) => {
+                      if (element === null) typeButtonRefs.current.delete(type)
+                      else typeButtonRefs.current.set(type, element)
+                    }}
+                    type="button"
+                    className="site-panel__type"
+                    onClick={() => openRecord(type)}
+                  >
+                    {ptBR.sites.eventTypes[type]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div>
+            <h3 className="site-panel__heading">{ptBR.map.panelRecent}</h3>
+            {recent.length === 0 ? (
+              <p className="site-panel__empty">{ptBR.sites.emptyHistory}</p>
+            ) : (
+              <ul className="site-panel__events">
+                {recent.map((event) => (
+                  <li key={event.id}>{eventSummary(site, event, species)}</li>
+                ))}
+              </ul>
+            )}
           </div>
-        </div>
+
+          <button ref={historyButtonRef} type="button" className="site-panel__history" onClick={() => change(HISTORY, 'title')}>
+            <span>{ptBR.map.panelHistory}</span>
+            <Chevron />
+          </button>
+        </>,
       )}
-
-      <div>
-        <h3 className="site-panel__heading">{ptBR.map.panelRecent}</h3>
-        {recent.length === 0 ? (
-          <p className="site-panel__empty">{ptBR.sites.emptyHistory}</p>
-        ) : (
-          <ul className="site-panel__events">
-            {recent.map((event) => (
-              <li key={event.id}>{eventSummary(site, event, species)}</li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      <button ref={historyButtonRef} type="button" className="site-panel__history" onClick={() => setMode('history')}>
-        <span>{ptBR.map.panelHistory}</span>
-        <Chevron />
-      </button>
     </section>
   )
 }
