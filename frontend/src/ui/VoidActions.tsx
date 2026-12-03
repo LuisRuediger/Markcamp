@@ -7,11 +7,14 @@ import { ptBR } from './i18n/pt-BR'
 // it deletes the record; inside it is still a void (commands.voidEvent, ADR 0005 rule 1). Who
 // decides whether the void is possible is checkVoid inside the command, never this component.
 // The caller keys the row by event id, so another event starts unconfirmed. The row's own
-// look while confirming comes from styles.css (.history__row:has(.history__confirm)).
+// look while confirming comes from styles.css (.history__row:has(.history__confirm)). A row shows
+// one action at a time (CC1): onActiveChange tells the row when this one leaves or comes back to idle.
 
 interface VoidActionsProps {
   /** Runs commands.voidEvent with the site of the view at the moment of the tap. */
   onVoid: () => Promise<CommandOutcome>
+  /** Called whenever the step moves between idle and anything else (active = not idle). */
+  onActiveChange?: (active: boolean) => void
 }
 
 type Step = 'idle' | 'confirming' | 'voiding'
@@ -35,7 +38,7 @@ function TrashIcon() {
   )
 }
 
-function VoidActions({ onVoid }: VoidActionsProps) {
+function VoidActions({ onVoid, onActiveChange }: VoidActionsProps) {
   const [step, setStep] = useState<Step>('idle')
   const [failure, setFailure] = useState<'invalidSequence' | 'failed' | null>(null)
 
@@ -62,6 +65,7 @@ function VoidActions({ onVoid }: VoidActionsProps) {
         break
     }
     setStep('idle')
+    onActiveChange?.(false)
   }
 
   return (
@@ -74,6 +78,7 @@ function VoidActions({ onVoid }: VoidActionsProps) {
           onClick={() => {
             setFailure(null)
             setStep('confirming')
+            onActiveChange?.(true)
           }}
         >
           <TrashIcon />
@@ -93,7 +98,10 @@ function VoidActions({ onVoid }: VoidActionsProps) {
             type="button"
             className="history__confirm-cancel"
             disabled={step === 'voiding'}
-            onClick={() => setStep('idle')}
+            onClick={() => {
+              setStep('idle')
+              onActiveChange?.(false)
+            }}
           >
             {ptBR.projects.cancel}
           </button>

@@ -23,7 +23,8 @@ import { Chevron, CloseIcon } from './StackPanel'
 // - history (AA3): the panel grows up to just under the header card; the title, the status and
 //   the rejection stay at the top and only the timeline of every record scrolls, each row with
 //   the trash button (AA10) and, on a capture without a valid identification, "Identificar
-//   espécie" (N1). Deleting and identifying happen only here (AA4).
+//   espécie" (N1). Deleting and identifying happen only here (AA4). A row shows one action at a
+//   time (CC1): while one is under way, the other is hidden on that row.
 // The X and Escape go back to compact from the history, and close the panel from compact. The
 // map screen keys the panel by site, so another site, a sync that removes it, Record and back,
 // or leaving the map all start compact. Its writes: commands.voidEvent, commands.recordEvent
@@ -72,6 +73,12 @@ function HistoryRow({
   onVoid: () => ReturnType<LocalCommands['voidEvent']>
   onIdentify: (speciesId: string) => ReturnType<LocalCommands['recordEvent']>
 }) {
+  // Which action is under way on this row (CC1): while one is, the other is not shown.
+  const [active, setActive] = useState<'void' | 'identify' | null>(null)
+  const showsIdentify = canIdentify && event.type === 'CAPTURED' && !isIdentified(site, event)
+  // A rejection or an invalid history hides the component without its handlers running: the row
+  // forgets the action instead of leaving the other one hidden.
+  if ((active === 'void' && !canVoid) || (active === 'identify' && !showsIdentify)) setActive(null)
   const status = statusAfter(event.type)
   const { title, detail } = eventLines(site, event, species)
   return (
@@ -87,9 +94,15 @@ function HistoryRow({
       <div className="history__body">
         <p className="history__title">{title}</p>
         <p className="history__detail">{detail}</p>
-        {canVoid && <VoidActions onVoid={onVoid} />}
-        {canIdentify && event.type === 'CAPTURED' && !isIdentified(site, event) && (
-          <IdentifyActions species={species} onIdentify={onIdentify} />
+        {canVoid && active !== 'identify' && (
+          <VoidActions onVoid={onVoid} onActiveChange={(on) => setActive(on ? 'void' : null)} />
+        )}
+        {showsIdentify && active !== 'void' && (
+          <IdentifyActions
+            species={species}
+            onIdentify={onIdentify}
+            onActiveChange={(on) => setActive(on ? 'identify' : null)}
+          />
         )}
       </div>
     </li>

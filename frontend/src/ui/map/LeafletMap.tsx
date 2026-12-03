@@ -31,8 +31,12 @@ const BRAZIL_ZOOM = 4
 /** Fitting every site never zooms closer than this: two sites side by side stay in context. */
 const FIT_MAX_ZOOM = 17
 const FIT_PADDING: L.PointTuple = [48, 48]
-/** Centring on the position never leaves the map farther out than this (decision U5-b of slice F4-3). */
-const CENTER_MIN_ZOOM = 17
+/**
+ * Centring on the position never leaves the map farther out than this: 18, where the scale reads
+ * 50 m (decision CC2, replacing the 17 of decision U5-b of slice F4-3). 18 is also the map's
+ * maxZoom, so in practice centring always lands at 18.
+ */
+const CENTER_MIN_ZOOM = 18
 
 /** The position's accuracy circle: #2563EB (--color-position) at 0.35 is rgba(37, 99, 235, 0.35). */
 const ACCURACY_STYLE: L.CircleMarkerOptions = {
@@ -213,7 +217,10 @@ function rotateCone(cone: ConeLayer, trueDeg: number) {
 
 /** What a screen can ask of the map: events, not state (decision U5-b of slice F4-3). */
 export interface LeafletMapHandle {
-  /** Centres the map on the point, at the current zoom or CENTER_MIN_ZOOM, whichever is closer. */
+  /**
+   * Centres the map on the point, at the current zoom or CENTER_MIN_ZOOM (18, CC2), whichever is
+   * closer: with 18 as the map's maximum, at 18.
+   */
   centerOn(latitude: number, longitude: number): void
   /** Whether the user has pressed, scrolled or typed on the map since it was created. */
   touchedByUser(): boolean

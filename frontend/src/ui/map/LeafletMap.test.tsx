@@ -375,8 +375,8 @@ describe('the handle (slice F4-3)', () => {
   const FAR = { latitude: -20.5, longitude: -40.5 }
 
   test.each([
-    [15, 17],
-    [17, 17],
+    [15, 18],
+    [17, 18],
     [18, 18],
   ])('centerOn from zoom %i lands at %i on the point, reported by onViewChange', (from, to) => {
     const { handle, onViewChange } = setup([A, B], { latitude: -27.1, longitude: -49.1, zoom: from })

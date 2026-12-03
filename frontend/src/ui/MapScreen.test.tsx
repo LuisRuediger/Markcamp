@@ -1194,11 +1194,11 @@ describe('the site panel (slice F4-7)', () => {
   describe('a site opened from the Lista (decision AA5 of slice F5-2a)', () => {
     const HERE: GeoReading = { latitude: -27.3, longitude: -49.3, accuracyM: 8 }
 
-    test('bringIntoView once with its key, the insets and 17, then onOpenSiteShown; no reveal; no jump to the position', async () => {
+    test('bringIntoView once with its key, the insets and 18, then onOpenSiteShown; no reveal; no jump to the position', async () => {
       const { onOpenSiteShown, geo } = await setup((store) => project(store, SITES), null, 's-4', { fromList: true })
       await screen.findByText('Apiário da Serra · 4 iscas')
 
-      expect(handle.bringIntoView).toHaveBeenCalledExactlyOnceWith('s-4', { top: 0, bottom: 0 }, 17)
+      expect(handle.bringIntoView).toHaveBeenCalledExactlyOnceWith('s-4', { top: 0, bottom: 0 }, 18)
       expect(onOpenSiteShown).toHaveBeenCalledOnce()
       expect(handle.reveal).not.toHaveBeenCalled()
 
@@ -1210,7 +1210,7 @@ describe('the site panel (slice F4-7)', () => {
       await setup((store) => project(store, SITES), null, 's-2', { fromList: true })
       await screen.findByText('Apiário da Serra · 4 iscas')
 
-      expect(handle.bringIntoView).toHaveBeenCalledExactlyOnceWith('stack:s-1,s-2', { top: 0, bottom: 0 }, 17)
+      expect(handle.bringIntoView).toHaveBeenCalledExactlyOnceWith('stack:s-1,s-2', { top: 0, bottom: 0 }, 18)
     })
 
     test('a later switch of site reveals as before', async () => {

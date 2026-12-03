@@ -59,8 +59,11 @@ const AIM_PANEL_BOTTOM_PX = 22
 const AIM_PANEL_HEIGHT_PX = 281
 /** The crosshair starts on the user's position at this zoom (slice F5-1). */
 const AIM_ZOOM = 18
-/** A site opened from the Lista is shown at least this close (decision AA5 of slice F5-2a). */
-const FROM_LIST_MIN_ZOOM = 17
+/**
+ * A site opened from the Lista is shown at least this close (decision AA5 of slice F5-2a; 18 since
+ * decision CC2, the map's maximum, where the scale reads 50 m).
+ */
+const FROM_LIST_MIN_ZOOM = 18
 /** The full history starts this far under the header card (slice F5-2a). */
 const HISTORY_GAP_PX = 12
 
@@ -235,7 +238,7 @@ function ProjectMap({
   // cannot be tapped.
   const aiming = newSite !== null
 
-  // The map opens on the position (decision U5-b of slice F4-3): once per mount, on the first
+  // The map opens on the position (decision U5-b of slice F4-3; at zoom 18 since CC2): once per mount, on the first
   // reading, only if the map started with no saved view and the user has not moved it yet.
   // savedView as it was when the map was created: App saves every later move, the jump's too,
   // so coming back to this map later keeps that view and never jumps. Never when the map was
@@ -415,8 +418,8 @@ function ProjectMap({
 
   // The panel opened, switched site, or was there on mount (back from Record): if it covers its
   // site, the map pans just enough to show it between the header card and the panel (Y7). A site
-  // opened from the Lista is brought into the middle of that strip instead, at zoom 17 at least
-  // (AA5 of slice F5-2a), once. On the shown site, not the panel's mode: opening the full
+  // opened from the Lista is brought into the middle of that strip instead, at zoom 18 at least
+  // (AA5 of slice F5-2a; 18 since CC2), once. On the shown site, not the panel's mode: opening the full
   // history does not pan again. A passive effect, not a layout one: on mount, LeafletMap creates
   // the map and draws its items in its own passive effects, which run before this one (children
   // first), but after every layout effect, where the item would not be on the map yet.

@@ -9,13 +9,16 @@ import { speciesOptions } from './speciesOptions'
 // a species picker under it, on the row (slice F5-2a). The chip stays while the picker is open,
 // and tapping it again is "Cancelar". Who decides whether the identification is possible is
 // checkNewEvent inside recordEvent, never this component. The caller keys the row by event id,
-// so another capture starts closed. No date: an identification is dated now (decision N2).
+// so another capture starts closed. No date: an identification is dated now (decision N2). A row
+// shows one action at a time (CC1): onActiveChange tells the row when this one opens or closes.
 
 interface IdentifyActionsProps {
   /** The catalogue as the view has it; the picker shows it in speciesOptions order. */
   species: readonly LocalSpecies[]
   /** Runs commands.recordEvent for this capture with the site of the view at the moment of the tap. */
   onIdentify: (speciesId: string) => Promise<CommandOutcome | DateOutcome>
+  /** Called whenever the step moves between idle and anything else (active = not idle). */
+  onActiveChange?: (active: boolean) => void
 }
 
 type Step = 'idle' | 'choosing' | 'saving'
@@ -46,7 +49,7 @@ function PlusIcon() {
   )
 }
 
-function IdentifyActions({ species, onIdentify }: IdentifyActionsProps) {
+function IdentifyActions({ species, onIdentify, onActiveChange }: IdentifyActionsProps) {
   const [step, setStep] = useState<Step>('idle')
   // '' = nothing chosen yet. There is no "Ainda não sei": an IDENTIFIED requires a species.
   const [speciesId, setSpeciesId] = useState('')
@@ -66,6 +69,7 @@ function IdentifyActions({ species, onIdentify }: IdentifyActionsProps) {
         // Closed: the capture row shows the new species by itself, from the view (and, now
         // identified, the caller no longer shows this chip).
         setStep('idle')
+        onActiveChange?.(false)
         return
       // Anything else keeps the picker open with the choice, and says so on the row.
       case 'invalidSequence':
@@ -93,11 +97,13 @@ function IdentifyActions({ species, onIdentify }: IdentifyActionsProps) {
         onClick={() => {
           if (open) {
             setStep('idle')
+            onActiveChange?.(false)
             return
           }
           setSpeciesId('')
           setFailure(null)
           setStep('choosing')
+          onActiveChange?.(true)
         }}
       >
         <PlusIcon />
@@ -126,7 +132,15 @@ function IdentifyActions({ species, onIdentify }: IdentifyActionsProps) {
             >
               {ptBR.sites.save}
             </button>
-            <button type="button" className="identify__cancel" disabled={saving} onClick={() => setStep('idle')}>
+            <button
+              type="button"
+              className="identify__cancel"
+              disabled={saving}
+              onClick={() => {
+                setStep('idle')
+                onActiveChange?.(false)
+              }}
+            >
               {ptBR.projects.cancel}
             </button>
           </div>

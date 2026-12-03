@@ -743,6 +743,117 @@ describe('Identificar espécie: the chip and the picker', () => {
   })
 })
 
+describe('one action per row (CC1)', () => {
+  // TWO_CYCLES: two capture rows without an identification, each with the trash and the chip.
+  const older = () => historyRow('Captura · 04/11, 10:00')
+  const newer = () => historyRow('Captura · 07/11, 10:00 · Jataí')
+
+  test('the delete being confirmed hides that row\'s chip; Cancelar brings it back; the other capture keeps its own', async () => {
+    await inHistory((store) => confirmedSite(store, TWO_CYCLES, SPECIES))
+    const row = await older()
+    const other = await newer()
+
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.voidAction }))
+
+    expect(identifyButton(row)).toBeNull()
+    expect(identifyButton(other)).toBeTruthy()
+    expect(deleteButton(other)).toBeTruthy()
+
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.projects.cancel }))
+
+    expect(identifyButton(row)).toBeTruthy()
+    expect(deleteButton(row)).toBeTruthy()
+  })
+
+  test.each<[string, (row: HTMLElement) => void]>([
+    ['Cancelar', (row) => fireEvent.click(within(row).getByRole('button', { name: ptBR.projects.cancel }))],
+    [
+      'the chip again',
+      (row) => {
+        const chip = identifyButton(row)
+        if (chip === null) throw new Error('no chip')
+        fireEvent.click(chip)
+      },
+    ],
+  ])('the picker open hides that row\'s trash; %s brings it back', async (_name, close) => {
+    await inHistory((store) => confirmedSite(store, TWO_CYCLES, SPECIES))
+    const row = await older()
+    const other = await newer()
+    const chip = identifyButton(row)
+    if (chip === null) throw new Error('no chip')
+
+    fireEvent.click(chip)
+
+    expect(within(row).getByLabelText(ptBR.sites.speciesLabel)).toBeTruthy()
+    expect(deleteButton(row)).toBeNull()
+    expect(deleteButton(other)).toBeTruthy()
+
+    close(row)
+
+    expect(within(row).queryByLabelText(ptBR.sites.speciesLabel)).toBeNull()
+    expect(deleteButton(row)).toBeTruthy()
+    expect(identifyButton(row)).toBeTruthy()
+  })
+
+  test("a delete that comes back 'invalidSequence': the alert, the trash and the chip again", async () => {
+    const { voidEvent } = await inHistory((store) => confirmedSite(store, TWO_CYCLES, SPECIES))
+    voidEvent.mockResolvedValue('invalidSequence')
+    const row = await older()
+
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.voidAction }))
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.confirmVoid }))
+
+    expect((await within(row).findByRole('alert')).textContent).toBe(ptBR.sites.voidBlocked)
+    expect(deleteButton(row)).toBeTruthy()
+    expect(identifyButton(row)).toBeTruthy()
+  })
+
+  test.each<[string, (row: HTMLElement) => void]>([
+    ['the trash confirming', (row) => fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.voidAction }))],
+    ['the picker open', (row) => fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.identifyAction }))],
+  ])('%s, then a site rejection arrives and is discarded: the row has the idle trash and the chip again', async (_name, start) => {
+    const { store } = await inHistory((store) => confirmedSite(store, TWO_CYCLES, SPECIES))
+    const row = await older()
+    start(row)
+
+    // A sync pass rejects an item of this site: the actions go, the rows stay (E2).
+    let seq = 0
+    await act(async () => {
+      seq = await rejected(store, recordEvent('e-6', 'INSPECTED', local(11, 12, 15, 30)))
+    })
+    await waitFor(() => expect(within(panel()).queryByRole('button', { name: ptBR.sites.voidAction })).toBeNull())
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.identifyAction })).toBeNull()
+
+    // The user discards it.
+    await act(async () => {
+      await store.discard(seq)
+    })
+
+    const capture = await older()
+    expect(capture).toBe(row)
+    await waitFor(() => expect(deleteButton(capture)).toBeTruthy())
+    expect(capture.querySelector('.history__confirm')).toBeNull()
+    expect(identifyButton(capture)).toBeTruthy()
+    expect(within(capture).queryByLabelText(ptBR.sites.speciesLabel)).toBeNull()
+    const other = await newer()
+    expect(deleteButton(other)).toBeTruthy()
+    expect(identifyButton(other)).toBeTruthy()
+  })
+
+  test('a queued identification with the real commands: the row keeps the trash, without the chip', async () => {
+    await inHistory((store) => confirmedSite(store, TWO_CYCLES, SPECIES), { commands: realCommands })
+    const row = await older()
+
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.identifyAction }))
+    fireEvent.change(within(row).getByLabelText(ptBR.sites.speciesLabel), { target: { value: BORA.id } })
+    fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.save }))
+
+    const identifiedRow = await historyRow('Captura · 04/11, 10:00 · Borá')
+    expect(identifyButton(identifiedRow)).toBeNull()
+    expect(deleteButton(identifiedRow)).toBeTruthy()
+  })
+})
+
 describe('Identificar espécie with the real commands over the fake store', () => {
   // The identification is dated by the commands' clock: 12/11 12:00 local.
   test.each<[string, LocalEvent[], string, string, string]>([
