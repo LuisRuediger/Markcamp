@@ -1,19 +1,24 @@
 import { useEffect, useRef, useState, type FormEvent, type Ref } from 'react'
-import type { RecordableType, SequenceRefusal } from '../../core/baitSiteRules'
+import type { RecordableType } from '../../core/baitSiteRules'
 import type { DateOutcome, LocalCommands, NewEvent, RecordOutcome } from '../../core/localCommands'
 import type { BaitSiteView } from '../../core/localMerge'
 import type { LocalSpecies } from '../../core/localStore'
-import { chosenInstant, formatDayMonthTime, type DateChoice } from '../dateTime'
+import { chosenInstant, type DateChoice } from '../dateTime'
 import DateTimeField from '../DateTimeField'
 import { ptBR } from '../i18n/pt-BR'
 import { speciesOptions } from '../speciesOptions'
+import type { RecordFailure } from './recordFailure'
 import { CloseIcon } from './StackPanel'
 
 // One event of a chosen type for one bait site (decision L4 of slice F3-3a), as the third mode
 // of the site panel (slice F5-2b, decisions C2-b and AA6: there is no Record screen): its date
 // and, for a capture, an optional species. Its only write is commands.recordEvent. IDENTIFIED
 // is not a type here (slice F3-3b). The panel only exists with a site, so there is no loading
-// or "not found" state. The X is Cancelar (BB1), like Escape, which the panel handles.
+// or "not found" state. The X is Cancelar (BB1), like Escape, which the panel handles. Why a
+// save failed is not shown here: the form reports it (onFailure) and the panel shows it in a box
+// of its own above it, so the panel never grows for a message (decision EE4 of slice F5-2c). The
+// box speaks of what was tried, so a change to the date or the species clears it (FF2 of the
+// fixes of slice F5-2c).
 
 interface RecordFormProps {
   projectId: string
@@ -30,34 +35,13 @@ interface RecordFormProps {
   onCancel: () => void
   /** The event is in the queue: back to the compact panel. */
   onSaved: () => void
+  /** Why the save did not queue, for the panel to show; null when a save starts or the date or species changes. */
+  onFailure: (failure: RecordFailure | null) => void
 }
 
-/** A refused sequence keeps recordEvent's refusal as it came: its reason is written at render. */
-type Failure = SequenceRefusal | 'dateOutOfRange' | 'failed'
-
-/**
- * Why the date is refused (decision DD3 of slice F5-2b), from the reason checkNewEvent gave with
- * the refusal, never worked out again here: only the words are this screen's. The plain text
- * when there is no reason.
- */
-function refusalText({ reason }: SequenceRefusal): string {
-  if (reason === null) return ptBR.sites.invalidSequence
-  switch (reason.kind) {
-    case 'beforeInstallation':
-      return ptBR.sites.invalidBeforeInstallation(formatDayMonthTime(reason.installedAt))
-    case 'notAllowed':
-      return ptBR.sites.invalidStatusAtDate(ptBR.sites.status[reason.status], formatDayMonthTime(reason.since))
-    case 'breaksLater':
-      return ptBR.sites.invalidBreaksLater(
-        ptBR.sites.eventAt(ptBR.sites.eventTypes[reason.type], formatDayMonthTime(reason.occurredAt)),
-      )
-  }
-}
-
-function failureText(failure: Failure): string {
-  if (failure === 'dateOutOfRange') return ptBR.sites.dateOutOfRange
-  if (failure === 'failed') return ptBR.sites.saveFailed
-  return refusalText(failure)
+/** What the date field holds: '' when closed, which is "now", like an open field left empty. */
+function dateInput(choice: DateChoice): string {
+  return choice.open ? choice.value : ''
 }
 
 /** The select's chevron. Decorative: the label names the field. */
@@ -80,12 +64,22 @@ function SelectChevron() {
   )
 }
 
-function RecordForm({ projectId, site, type, species, commands, titleId, titleRef, onCancel, onSaved }: RecordFormProps) {
+function RecordForm({
+  projectId,
+  site,
+  type,
+  species,
+  commands,
+  titleId,
+  titleRef,
+  onCancel,
+  onSaved,
+  onFailure,
+}: RecordFormProps) {
   // '' = "Ainda não sei" = speciesId null.
   const [speciesId, setSpeciesId] = useState('')
   const [date, setDate] = useState<DateChoice>({ open: false })
   const [saving, setSaving] = useState(false)
-  const [failure, setFailure] = useState<Failure | null>(null)
   // A save that ends after the form closed changes nothing (decision L7 of slice F3-3a).
   // Set inside the effect, not only by useRef(true): StrictMode runs effects twice in
   // development, and the first cleanup would leave it false for good.
@@ -100,7 +94,7 @@ function RecordForm({ projectId, site, type, species, commands, titleId, titleRe
 
   async function save(atTap: BaitSiteView) {
     setSaving(true)
-    setFailure(null)
+    onFailure(null)
     // Narrowed by type, so the compiler refuses a species on anything but a capture.
     const event: NewEvent = type === 'CAPTURED' ? { type, speciesId: speciesId === '' ? null : speciesId } : { type }
     let outcome: RecordOutcome | DateOutcome | 'failed'
@@ -116,10 +110,25 @@ function RecordForm({ projectId, site, type, species, commands, titleId, titleRe
       onSaved()
       return
     }
-    // Anything else keeps everything in the form and says so: a refused sequence with its reason.
-    if (outcome === 'notReady' || outcome === 'failed') setFailure('failed')
-    else setFailure(outcome)
+    // Anything else keeps everything in the form and says so (in the panel's box, EE4): a refused
+    // sequence with its reason, or which side of the date window was missed.
+    if (outcome === 'notReady' || outcome === 'failed') onFailure('failed')
+    else onFailure(outcome)
     setSaving(false)
+  }
+
+  /**
+   * FF2: a change of the date (typing, the picker, "usar agora") clears the box. Opening the field
+   * does not: closed and open but empty are both "now", so what would be saved is the same.
+   */
+  function changeDate(next: DateChoice) {
+    if (dateInput(next) !== dateInput(date)) onFailure(null)
+    setDate(next)
+  }
+
+  function changeSpecies(next: string) {
+    onFailure(null)
+    setSpeciesId(next)
   }
 
   function handleSubmit(event: FormEvent) {
@@ -143,7 +152,7 @@ function RecordForm({ projectId, site, type, species, commands, titleId, titleRe
         {type === 'CAPTURED' && (
           <label className="record-form__species">
             {ptBR.sites.speciesLabel}
-            <select value={speciesId} onChange={(event) => setSpeciesId(event.target.value)}>
+            <select value={speciesId} onChange={(event) => changeSpecies(event.target.value)}>
               {/* First and selected by default: a missing species never blocks a capture (ADR 0005). */}
               <option value="">{ptBR.sites.speciesUnknown}</option>
               {speciesOptions(species).map((option) => (
@@ -155,12 +164,7 @@ function RecordForm({ projectId, site, type, species, commands, titleId, titleRe
             <SelectChevron />
           </label>
         )}
-        <DateTimeField value={date} onChange={setDate} />
-        {failure !== null && (
-          <div role="alert" className="site-panel__alert">
-            {failureText(failure)}
-          </div>
-        )}
+        <DateTimeField value={date} onChange={changeDate} />
         {/* Disabled while saving: a double tap would queue two events with two ids. */}
         <button type="submit" className="new-site-panel__save" disabled={saving}>
           {ptBR.sites.save}

@@ -25,11 +25,10 @@ interface IdentifyActionsProps {
 
 type Step = 'idle' | 'choosing' | 'saving'
 
-type Failure = 'invalidSequence' | 'dateOutOfRange' | 'failed'
+type Failure = 'invalidSequence' | 'failed'
 
 const FAILURE_TEXT = {
   invalidSequence: ptBR.sites.identifyFailed,
-  dateOutOfRange: ptBR.sites.dateOutOfRange,
   failed: ptBR.sites.saveFailed,
 } satisfies Record<Failure, string>
 
@@ -79,7 +78,9 @@ function IdentifyActions({ species, onIdentify, onActiveChange }: IdentifyAction
     }
     // A refused sequence is 'invalidSequence' here whatever its reason (DD3 of slice F5-2b): the
     // reasons speak of a date, and an identification has none (it is dated now), so it keeps
-    // its own text.
+    // its own text. So does a date outside the window (FF1 of the fixes of slice F5-2c): dated
+    // now, only a wrong device clock gives one, and the date texts would point to a field that
+    // is not there.
     switch (typeof outcome === 'object' ? outcome.kind : outcome) {
       case 'queued':
         // Closed: the capture row shows the new species by itself, from the view (and, now
@@ -89,10 +90,9 @@ function IdentifyActions({ species, onIdentify, onActiveChange }: IdentifyAction
         return
       // Anything else keeps the picker open with the choice, and says so on the row.
       case 'invalidSequence':
+      case 'dateInFuture':
+      case 'dateTooEarly':
         setFailure('invalidSequence')
-        break
-      case 'dateOutOfRange':
-        setFailure('dateOutOfRange')
         break
       case 'notReady':
       case 'failed':

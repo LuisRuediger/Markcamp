@@ -26,13 +26,19 @@ interface NewSitePanelProps {
   panelRef?: Ref<HTMLElement>
 }
 
+const FAILURE_TEXT = {
+  dateInFuture: ptBR.sites.dateInFuture,
+  dateTooEarly: ptBR.sites.dateTooEarly,
+  failed: ptBR.sites.saveFailed,
+} satisfies Record<DateOutcome | 'failed', string>
+
 function NewSitePanel({ projectId, suggestedName, commands, pointAt, onClose, onSaved, panelRef }: NewSitePanelProps) {
   const titleId = useId()
   const titleRef = useRef<HTMLHeadingElement>(null)
   const [name, setName] = useState(suggestedName)
   const [date, setDate] = useState<DateChoice>({ open: false })
   const [saving, setSaving] = useState(false)
-  const [failure, setFailure] = useState<'dateOutOfRange' | 'failed' | null>(null)
+  const [failure, setFailure] = useState<DateOutcome | 'failed' | null>(null)
   // A save that ends after the panel closed changes nothing (decision L7 of slice F3-3a).
   // Set inside the effect, not only by useRef(true): StrictMode runs effects twice in
   // development, and the first cleanup would leave it false for good.
@@ -88,9 +94,11 @@ function NewSitePanel({ projectId, suggestedName, commands, pointAt, onClose, on
       case 'queued':
         onSaved()
         return
-      // Anything else keeps everything on screen and says so.
-      case 'dateOutOfRange':
-        setFailure('dateOutOfRange')
+      // Anything else keeps everything on screen and says so: which side of the date window was
+      // missed, as the command said it (FF1 of the fixes of slice F5-2c).
+      case 'dateInFuture':
+      case 'dateTooEarly':
+        setFailure(outcome)
         break
       case 'notReady':
       case 'failed':
@@ -124,7 +132,7 @@ function NewSitePanel({ projectId, suggestedName, commands, pointAt, onClose, on
         <DateTimeField value={date} onChange={setDate} />
         {failure !== null && (
           <div role="alert" className="site-panel__alert">
-            {failure === 'dateOutOfRange' ? ptBR.sites.dateOutOfRange : ptBR.sites.saveFailed}
+            {FAILURE_TEXT[failure]}
           </div>
         )}
         {/* Disabled only while saving: a double tap would queue two sites with two ids. */}

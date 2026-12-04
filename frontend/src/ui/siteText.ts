@@ -29,7 +29,8 @@ function speciesName(speciesId: string | null, species: readonly LocalSpecies[])
 }
 
 /**
- * A history row in two lines, for the full history's timeline (slice F5-2a): `title` is the
+ * A record in two parts, for the full history's timeline (slice F5-2a) and the compact panel's
+ * rows (slice F5-2c): `title` is the
  * type, `detail` the date and time, then the species, then the capture an identification refers
  * to: "Captura" / "12/11, 15:30 · Jataí", "Identificação" / "17/11, 19:30 · Jataí · captura de
  * 12/11". A capture shows the species that counts (effectiveSpeciesId).
@@ -48,12 +49,6 @@ export function eventLines(
     if (target !== undefined) parts.push(ptBR.sites.captureOf(formatDayMonth(target.occurredAt)))
   }
   return { title: ptBR.sites.eventTypes[event.type], detail: parts.join(' · ') }
-}
-
-/** The same row on one line, for the compact panel: "Captura · 12/11, 15:30 · Jataí". */
-export function eventSummary(site: BaitSiteView, event: EventView, species: readonly LocalSpecies[]): string {
-  const { title, detail } = eventLines(site, event, species)
-  return `${title} · ${detail}`
 }
 
 /** What the server refused, naming the event when it is known. */

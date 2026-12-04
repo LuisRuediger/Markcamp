@@ -8,27 +8,30 @@ import type { LocalSpecies } from '../../core/localStore'
 import { ptBR } from '../i18n/pt-BR'
 import IdentifyActions from '../IdentifyActions'
 import RejectionActions from '../RejectionActions'
-import { eventLines, eventSummary, rejectionText, siteSummary } from '../siteText'
+import { eventLines, rejectionText, siteSummary } from '../siteText'
 import StatusMark from '../StatusMark'
 import { STATUS_MARK_MODIFIER } from '../statusMarkModifier'
 import VoidActions from '../VoidActions'
 import { canRecord } from './canRecord'
 import RecordForm from './RecordForm'
+import { recordFailureText, type RecordFailure } from './recordFailure'
 import { Chevron, CloseIcon } from './StackPanel'
 
 // One bait site over the map (slice F4-7, decisions Y3 and Y10), where everything about a site
 // happens (slice F5-2a, decision C2-b: there is no Site screen). A card at the bottom of the
-// map, above the attribution, like the stack panel, in three modes kept in memory only:
+// map, above the attribution, like the stack panel, in three modes kept in memory only, all at
+// one height (decision EE3 of slice F5-2c, styles.css's --site-panel-height):
 // - compact: the status, the site's rejection with "Tentar de novo" and "Descartar" (AA2), the
-//   type buttons (each opens the form), the last two records (read only) and "Ver histórico
+//   type buttons (each opens the form), the last three records as a small timeline (read only;
+//   only the last one while a rejection is shown, EE5) and, at the foot, "Ver histórico
 //   completo";
-// - history (AA3): the panel grows up to just under the header card; the title, the status and
-//   the rejection stay at the top and only the timeline of every record scrolls, each row with
-//   the trash button (AA10) and, on a capture without a valid identification, "Identificar
-//   espécie" (N1). Deleting and identifying happen only here (AA4). A row shows one action at a
+// - history (AA3): the title, the status and the rejection stay at the top and only the
+//   timeline of every record scrolls, each row with the trash button (AA10) and, on a capture
+//   without a valid identification, "Identificar espécie" (N1). Deleting and identifying happen only here (AA4). A row shows one action at a
 //   time (CC1): while one is under way, the other is hidden on that row;
 // - record (slice F5-2b, C2-b and AA6): the form for one type (RecordForm) in the same box;
-//   "Salvar" (queued) and Cancelar (its X, or Escape) go back to compact. The map screen is
+//   "Salvar" (queued) and Cancelar (its X, or Escape) go back to compact. Why a save failed
+//   shows in a box of its own just above the panel, never inside it (EE4). The map screen is
 //   told when they open and close it (onRecordingChange): meanwhile a press on the map keeps
 //   the panel, and another site cannot be opened (BB2-b). A rejection or an invalid history
 //   that arrives while it is open (canRecord false) also sends it back to compact, by itself
@@ -58,11 +61,6 @@ interface SitePanelProps {
   species: readonly LocalSpecies[]
   local: Pick<LocalSession, 'retry' | 'discard'>
   commands: Pick<LocalCommands, 'recordEvent' | 'voidEvent'>
-  /**
-   * The history's top, in the map screen's pixels: just under the header card, measured by the
-   * map screen. null until measured.
-   */
-  historyTop: number | null
   /** The X and Escape in compact: the panel closes. */
   onClose: () => void
   /**
@@ -133,6 +131,43 @@ function HistoryRow({
   )
 }
 
+/**
+ * One record of the compact panel (EE3 of slice F5-2c): the full history's timeline made small,
+ * on one line. A 12 px dot for the status the record leaves the site in (an 8 px grey dot when it
+ * changes none, the same rule as HistoryRow), joined to the next row's dot by a line, then the
+ * type and its detail, the detail cut with an ellipsis when the line is full. The space between
+ * the two is not drawn (a flex container skips white space between its items): it keeps them
+ * apart for a screen reader.
+ */
+function RecentRow({
+  site,
+  event,
+  species,
+  last,
+}: {
+  site: BaitSiteView
+  event: EventView
+  species: readonly LocalSpecies[]
+  last: boolean
+}) {
+  const status = statusAfter(event.type)
+  const { title, detail } = eventLines(site, event, species)
+  return (
+    <li className="recent__row">
+      <span className="recent__dot" aria-hidden="true">
+        {status === null ? (
+          <span className="recent__dot-neutral" />
+        ) : (
+          <span className={`status-mark ${STATUS_MARK_MODIFIER[status]}`} />
+        )}
+        {!last && <span className="recent__line" />}
+      </span>
+      <span className="recent__title">{title}</span>{' '}
+      <span className="recent__detail">{detail}</span>
+    </li>
+  )
+}
+
 function SitePanel({
   projectId,
   site,
@@ -140,7 +175,6 @@ function SitePanel({
   species,
   local,
   commands,
-  historyTop,
   onClose,
   onRecordingChange,
   panelRef,
@@ -156,6 +190,9 @@ function SitePanel({
   // Where the last change of mode sent the focus; none on mount. State, not a ref: DD1's change
   // happens while rendering, where a ref must not be written.
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null)
+  // Why the form's last save did not queue (EE4): shown above the panel while the form is open.
+  // Here, not in the form: the box is drawn outside the section, which clips what overflows it.
+  const [formFailure, setFormFailure] = useState<RecordFailure | null>(null)
 
   // On open (the map screen remounts the panel for another site), focus goes to the title, so
   // a screen reader reads what opened.
@@ -176,8 +213,12 @@ function SitePanel({
     else (typeButtonRefs.current.get(focusTarget) ?? titleRef.current)?.focus({ preventScroll: true })
   }, [mode, focusTarget])
 
-  /** Every change of mode: the slide mark, the mode and where the focus goes next, together. */
+  /**
+   * Every change of mode: the slide mark, the mode and where the focus goes next, together. The
+   * form's failure goes with any of them: it belongs to the form that was open (EE4).
+   */
   function change(next: Mode, focus: FocusTarget) {
+    setFormFailure(null)
     setFocusTarget(focus)
     setSlide(next.kind === 'compact' ? 'back' : 'in')
     setMode(next)
@@ -226,8 +267,9 @@ function SitePanel({
   // compact by itself, where the rejection box says why; what was chosen in it is lost. Adjusted
   // while rendering, like HistoryRow's reset (CC1), not in an effect: the form is never committed
   // with a site it cannot record on. change() sets the 'back' mark and the title as the focus
-  // target, as any other way back (all three are state, so this is allowed while rendering); the
-  // focus effect moves it once compact is in the page. Not when only the form's type stopped being offered: Salvar's check says so then.
+  // target, as any other way back, and drops the form's failure (all of it is state, so this is
+  // allowed while rendering); the focus effect moves it once compact is in the page. Not when
+  // only the form's type stopped being offered: Salvar's check says so then.
   const recordable = canRecord(site, project)
   if (mode.kind === 'record' && !recordable) change(COMPACT, 'title')
 
@@ -244,21 +286,33 @@ function SitePanel({
 
   if (mode.kind === 'record') {
     return (
-      <section ref={panelRef} className="site-panel site-panel--record" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
-        {content(
-          <RecordForm
-            projectId={projectId}
-            site={site}
-            type={mode.type}
-            species={species}
-            commands={commands}
-            titleId={titleId}
-            titleRef={titleRef}
-            onCancel={() => cancelRecord(mode.type)}
-            onSaved={savedRecord}
-          />,
+      <>
+        {/* EE4: the form's failure, just above the panel (styles.css), so the panel never grows
+            for it. A sibling before the section, not its child: the section clips what overflows
+            it, and a press on the box is not inside panelRef (the map screen keeps the form open
+            on any press meanwhile, AA6). */}
+        {formFailure !== null && (
+          <div role="alert" className="site-panel-alert">
+            {recordFailureText(formFailure, mode.type)}
+          </div>
         )}
-      </section>
+        <section ref={panelRef} className="site-panel site-panel--record" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
+          {content(
+            <RecordForm
+              projectId={projectId}
+              site={site}
+              type={mode.type}
+              species={species}
+              commands={commands}
+              titleId={titleId}
+              titleRef={titleRef}
+              onCancel={() => cancelRecord(mode.type)}
+              onSaved={savedRecord}
+              onFailure={setFormFailure}
+            />,
+          )}
+        </section>
+      </>
     )
   }
 
@@ -320,14 +374,7 @@ function SitePanel({
     // Newest first: the view is in history order, so reversed, never sorted.
     const history = site.events.toReversed()
     return (
-      <section
-        ref={panelRef}
-        className="site-panel site-panel--history"
-        // Until measured, styles.css's top: under where the header card usually ends.
-        style={historyTop === null ? undefined : { top: historyTop }}
-        aria-labelledby={titleId}
-        onKeyDown={handleKeyDown}
-      >
+      <section ref={panelRef} className="site-panel site-panel--history" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
         {content(
           <>
             {header}
@@ -365,8 +412,11 @@ function SitePanel({
     )
   }
 
-  // Newest first: the view is in history order, so the last two, reversed, never sorted.
-  const recent = site.events.slice(-2).toReversed()
+  // Newest first: the view is in history order, so the last ones, reversed, never sorted. Three
+  // (EE3), or one while a rejection box is shown (EE5): the box is taller than the type buttons
+  // it replaces, and with three records the panel's one height would not hold it. An invalid
+  // history has no box (the status line says so) and keeps three.
+  const recent = site.events.slice(blocked === null ? -3 : -1).toReversed()
 
   return (
     <section ref={panelRef} className="site-panel" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
@@ -396,13 +446,13 @@ function SitePanel({
           )}
 
           <div>
-            <h3 className="site-panel__heading">{ptBR.map.panelRecent}</h3>
+            <h3 className="site-panel__heading">{blocked === null ? ptBR.map.panelRecent : ptBR.map.panelLast}</h3>
             {recent.length === 0 ? (
               <p className="site-panel__empty">{ptBR.sites.emptyHistory}</p>
             ) : (
               <ul className="site-panel__events">
-                {recent.map((event) => (
-                  <li key={event.id}>{eventSummary(site, event, species)}</li>
+                {recent.map((event, index) => (
+                  <RecentRow key={event.id} site={site} event={event} species={species} last={index === recent.length - 1} />
                 ))}
               </ul>
             )}

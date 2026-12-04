@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import type { BaitSiteEventType } from './baitSiteStateMachine'
+import { BAIT_SITE_EVENT_TYPES, replay, statusAfter, type BaitSiteEventType } from './baitSiteStateMachine'
 import {
   checkNewEvent,
   checkVoid,
@@ -436,6 +436,57 @@ describe('checkNewEvent and checkVoid', () => {
 
       expect(checkNewEvent(empty, newEvent('INSPECTED', day(3)))).toEqual({ kind: 'invalidSequence', reason: null })
     })
+  })
+
+  // (t3) of the fixes of slice F5-2c. The breaksLater text says the later event "cannot come
+  // right after" the new one, which holds only if the later event that breaks always finds the
+  // site in the status the new event leaves. Checked over every small valid history.
+  test('(t3) breaksLater: the events before the later one always end in statusAfter(the new type)', () => {
+    const changing = BAIT_SITE_EVENT_TYPES.filter((type) => statusAfter(type) !== null)
+    const recordable = BAIT_SITE_EVENT_TYPES.filter((type) => type !== 'IDENTIFIED')
+
+    // Every sequence of status-changing types starting with INSTALLED, 1 to 4 events, each
+    // without an INSPECTED and with one at every place after the first; kept when it replays.
+    const shapes: BaitSiteEventType[][] = []
+    const grow = (types: BaitSiteEventType[]) => {
+      shapes.push(types)
+      if (types.length < 4) for (const next of changing) grow([...types, next])
+    }
+    grow(['INSTALLED'])
+    const histories: BaitSiteEventType[][] = []
+    for (const types of shapes) {
+      for (const candidate of [types, ...types.map((_, at) => types.toSpliced(at + 1, 0, 'INSPECTED'))]) {
+        const replayed = replay(candidate.map((type, index) => ({ id: `e-${index}`, type, identifiedEventId: null })))
+        if (replayed.valid) histories.push(candidate)
+      }
+    }
+
+    let insertions = 0
+    let breaksLater = 0
+    for (const types of histories) {
+      // The history's events on even days; the new event on the odd day before each, or after the last.
+      const events = types.map((type, index) => event(`e-${index}`, type, day(2 * index + 2)))
+      const site = siteWith(events)
+      expect(site.replay.valid).toBe(true)
+      for (const type of recordable) {
+        for (let gap = 0; gap <= events.length; gap++) {
+          insertions++
+          const newEvent = { id: 'n', type, identifiedEventId: null, occurredAt: day(2 * gap + 1) }
+          const check = checkNewEvent(site, newEvent)
+          const reason = check.kind === 'invalidSequence' ? check.reason : null
+          if (reason?.kind !== 'breaksLater') continue
+          breaksLater++
+          const sorted = [...events.slice(0, gap), newEvent, ...events.slice(gap)]
+          const later = sorted.findIndex((candidate) => candidate.occurredAt === reason.occurredAt)
+          expect(later).toBeGreaterThan(gap)
+          const before = replay(sorted.slice(0, later))
+          expect(before, `${types.join(',')} + ${type} at ${gap}`).toEqual({ valid: true, status: statusAfter(type) })
+        }
+      }
+    }
+    expect(histories.length).toBeGreaterThan(0)
+    expect(insertions).toBeGreaterThan(0)
+    expect(breaksLater).toBeGreaterThan(0)
   })
 
   test("checkVoid: 'ok', 'invalidSequence' and 'notFound'", () => {

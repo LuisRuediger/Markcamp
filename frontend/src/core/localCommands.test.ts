@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from 'vitest'
 import type { BaitSiteEventType } from './baitSiteStateMachine'
 import { toHistoryInstant, type HistoryInstant } from './historyOrder'
-import { createLocalCommands, type NewBaitSite } from './localCommands'
+import { createLocalCommands, type DateOutcome, type NewBaitSite } from './localCommands'
 import { mergeProject, type BaitSiteView } from './localMerge'
 import type { LocalSession } from './localSession'
 import type { LocalEvent } from './localStore'
@@ -286,6 +286,7 @@ describe('recordEvent', () => {
   })
 })
 
+// FF1 of slice F5-2c: which side of the window was missed is the command's answer.
 describe('date window (decision L8 of slice F3-3a)', () => {
   // NOW is 2026-11-12T15:30:00.123Z.
   const AT_NOW = instant('2026-11-12T15:30:00.123000Z')
@@ -294,10 +295,12 @@ describe('date window (decision L8 of slice F3-3a)', () => {
   const AT_2000 = instant('2000-01-01T00:00:00.000000Z')
   const armed = () => siteWith(event('e-1', 'INSTALLED', instant('1999-01-01T10:00:00Z')))
 
-  const cases: [string, HistoryInstant | null, 'queued' | 'dateOutOfRange'][] = [
-    ['one microsecond after now', AFTER_NOW, 'dateOutOfRange'],
+  const cases: [string, HistoryInstant | null, 'queued' | DateOutcome][] = [
+    ['(t1) a year after now', instant('2027-11-12T15:30:00Z'), 'dateInFuture'],
+    ['one microsecond after now', AFTER_NOW, 'dateInFuture'],
     ['exactly now', AT_NOW, 'queued'],
-    ['one microsecond before 2000', BEFORE_2000, 'dateOutOfRange'],
+    ['(t1) in 1990', instant('1990-06-01T12:00:00Z'), 'dateTooEarly'],
+    ['one microsecond before 2000', BEFORE_2000, 'dateTooEarly'],
     ['exactly 2000-01-01', AT_2000, 'queued'],
     ['null (now)', null, 'queued'],
   ]
@@ -327,7 +330,9 @@ describe('date window (decision L8 of slice F3-3a)', () => {
     // ACTIVITY after a CAPTURED is an invalid sequence at any later date.
     expect(await commands.recordEvent(P, captured, { type: 'ACTIVITY', occurredAt: null })).toMatchObject({ kind: 'invalidSequence' })
 
-    await expect(commands.recordEvent(P, captured, { type: 'ACTIVITY', occurredAt: AFTER_NOW })).resolves.toBe('dateOutOfRange')
+    await expect(commands.recordEvent(P, captured, { type: 'ACTIVITY', occurredAt: AFTER_NOW })).resolves.toBe('dateInFuture')
+    // Before the site's installation too, which the sequence check would give as its reason.
+    await expect(commands.recordEvent(P, captured, { type: 'ACTIVITY', occurredAt: BEFORE_2000 })).resolves.toBe('dateTooEarly')
 
     expect(submit).not.toHaveBeenCalled()
   })

@@ -66,7 +66,10 @@ const AIM_ZOOM = 18
  * decision CC2, the map's maximum, where the scale reads 50 m).
  */
 const FROM_LIST_MIN_ZOOM = 18
-/** The full history starts this far under the header card (slice F5-2a). */
+/**
+ * A notice while the site panel's form is open sits this far under the header card (BB2-b of
+ * slice F5-2b). The name is from slice F5-2a, when the full history started there too.
+ */
 const HISTORY_GAP_PX = 12
 
 /**
@@ -256,9 +259,11 @@ function ProjectMap({
     map.centerOn(reading.latitude, reading.longitude)
   }, [reading, startedWithoutView, openedFromList, aiming])
 
-  // Where the full history starts (slice F5-2a): just under the header card, in this screen's
-  // pixels, measured when the map opens and on every window resize. A layout effect: measured
-  // before the first paint. Never from the panel's own box.
+  // Where a notice goes while the site panel's form is open (BB2-b of slice F5-2b): just under
+  // the header card, in this screen's pixels, measured when the map opens and on every window
+  // resize. A layout effect: measured before the first paint. Only the notice's place now: the
+  // full history has the site panel's one height since slice F5-2c (EE3), and the name is from
+  // when it started here.
   const [historyTop, setHistoryTop] = useState<number | null>(null)
   useLayoutEffect(() => {
     const measure = () => {
@@ -679,7 +684,6 @@ function ProjectMap({
           species={species}
           local={local}
           commands={commands}
-          historyTop={historyTop}
           onClose={closeSitePanel}
           onRecordingChange={(on) => setRecordingSiteId(on ? openSite.id : null)}
         />
@@ -695,7 +699,7 @@ function ProjectMap({
         />
       )}
       {/* While the form is open it covers the notice's usual place: the notice goes to the top,
-          just under the header card (BB2-b), where the full history would start. */}
+          just under the header card (BB2-b). */}
       {notice !== null && (
         <p
           role="status"

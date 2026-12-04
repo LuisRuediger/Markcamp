@@ -1223,6 +1223,20 @@ describe('the site panel (slice F4-7)', () => {
       expect(notice?.style.top).toBe('12px')
     })
 
+    test("(g4) a press on the form's error box (EE4) keeps the panel and the form", async () => {
+      const { recordEvent, onOpenSiteChange } = await formOpen()
+      recordEvent.mockImplementation(async () => ({ kind: 'invalidSequence', reason: null }))
+      tap(within(formPanel()).getByRole('button', { name: ptBR.sites.save }))
+      const alert = await screen.findByRole('alert')
+      expect(formPanel().contains(alert)).toBe(false)
+
+      fireEvent.pointerDown(alert)
+
+      expect(formPanel()).not.toBeNull()
+      expect(screen.getByRole('alert')).toBe(alert)
+      expect(onOpenSiteChange.mock.calls).toEqual([['s-3']])
+    })
+
     test('the map screen is marked while the form is open, and not after', async () => {
       await formOpen()
       const main = document.querySelector('main.map-screen')
@@ -1394,10 +1408,11 @@ describe('the site panel (slice F4-7)', () => {
       expect(openPanel('Isca 3').classList.contains('site-panel--history')).toBe(true)
     })
 
-    test("its top: just under the header card, from the header's box (jsdom: 0 + 0 + 12)", async () => {
+    test('(g5) no inline top: the history has the panel\'s one height (EE3 of slice F5-2c)', async () => {
       await historyOpen()
 
-      expect(openPanel('Isca 3').style.top).toBe('12px')
+      expect(openPanel('Isca 3').style.top).toBe('')
+      expect(openPanel('Isca 3').getAttribute('style')).toBeNull()
     })
 
     test('the history writes through the map: a delete calls voidEvent with the project, the site and the event', async () => {
@@ -1487,7 +1502,11 @@ describe('the site panel content (slice F4-7)', () => {
       .queryAllByRole('button')
       .map((button) => button.textContent ?? '')
       .filter((label) => TYPE_LABELS.has(label))
-  const recentRows = (panel: HTMLElement) => within(panel).queryAllByRole('listitem').map((item) => item.textContent)
+  /** Compact's rows as "type · detail" (EE3 of slice F5-2c). */
+  const recentRows = (panel: HTMLElement) =>
+    within(panel)
+      .queryAllByRole('listitem')
+      .map((item) => `${item.querySelector('.recent__title')?.textContent} · ${item.querySelector('.recent__detail')?.textContent}`)
 
   test('the status line: the status mark, then siteSummary', async () => {
     const { panel } = await panelWith([event('e-1', 'INSTALLED', at(3)), event('e-2', 'CAPTURED', at(10))])
@@ -1558,7 +1577,7 @@ describe('the site panel content (slice F4-7)', () => {
     expect(within(panel).queryByRole('heading', { name: ptBR.sites.recordHeading })).toBeNull()
   })
 
-  test('the latest events: two of five, newest first, no delete and no identify (AA4)', async () => {
+  test('the latest events: three of five, newest first, no delete and no identify (AA4)', async () => {
     const { panel } = await panelWith([
       event('e-1', 'INSTALLED', at(3)),
       event('e-2', 'ACTIVITY', at(5)),
@@ -1568,7 +1587,7 @@ describe('the site panel content (slice F4-7)', () => {
     ])
 
     expect(within(panel).getByRole('heading', { name: ptBR.map.panelRecent })).toBeTruthy()
-    expect(recentRows(panel)).toEqual(['Captura · 10/11, 10:00', 'Inspeção · 07/11, 10:00'])
+    expect(recentRows(panel)).toEqual(['Captura · 10/11, 10:00', 'Inspeção · 07/11, 10:00', 'Inspeção · 06/11, 10:00'])
     expect(within(panel).queryByRole('button', { name: ptBR.sites.voidAction })).toBeNull()
     expect(within(panel).queryByRole('button', { name: ptBR.sites.identifyAction })).toBeNull()
   })

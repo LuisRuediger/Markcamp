@@ -31,8 +31,13 @@ export type CommandOutcome = SubmitOutcome | 'invalidSequence'
  */
 export type RecordOutcome = SubmitOutcome | SequenceRefusal
 
-/** 'dateOutOfRange': occurredAt is before 2000-01-01 or after now on the device clock; nothing was submitted. */
-export type DateOutcome = 'dateOutOfRange'
+/**
+ * occurredAt is outside the date window and nothing was submitted. Two outcomes, not one, so the
+ * screen can say which side was missed without working out the window again (FF1 of slice F5-2c):
+ * - 'dateInFuture': after now on the device clock;
+ * - 'dateTooEarly': before 2000-01-01.
+ */
+export type DateOutcome = 'dateInFuture' | 'dateTooEarly'
 
 // The server's lower bound (OccurredAtValidator.EARLIEST), as a HistoryInstant: fixed width,
 // so it compares as plain text.
@@ -59,12 +64,12 @@ export interface LocalCommands {
   createProject(name: string): Promise<SubmitOutcome>
   /**
    * New site id + its INSTALLED id; submits one createBaitSite item. A first INSTALLED is always
-   * valid in sequence; only its date is checked ('dateOutOfRange' submits nothing).
+   * valid in sequence; only its date is checked (a DateOutcome submits nothing).
    */
   createBaitSite(site: NewBaitSite): Promise<SubmitOutcome | DateOutcome>
   /**
    * Checks the date window first, then the site's history with the new event in its place;
-   * 'dateOutOfRange' or a SequenceRefusal (checkNewEvent's own, with its reason) submits nothing.
+   * a DateOutcome or a SequenceRefusal (checkNewEvent's own, with its reason) submits nothing.
    */
   recordEvent(
     projectId: string,
@@ -112,10 +117,13 @@ export function createLocalCommands(
    * rejected at the next sync, maybe days later, with "discard" as the only way out.
    * No clock tolerance here: the picker has minute precision and is never meant to reach past
    * now. null (now) is always inside. Compared as text: both sides are fixed-width instants.
+   * Both ends are inside. null when inside, else which side was missed.
    */
-  function inDateWindow(occurredAt: HistoryInstant | null): boolean {
-    if (occurredAt === null) return true
-    return occurredAt >= EARLIEST_OCCURRED_AT && occurredAt <= nowInstant()
+  function inDateWindow(occurredAt: HistoryInstant | null): DateOutcome | null {
+    if (occurredAt === null) return null
+    if (occurredAt < EARLIEST_OCCURRED_AT) return 'dateTooEarly'
+    if (occurredAt > nowInstant()) return 'dateInFuture'
+    return null
   }
 
   return {
@@ -126,7 +134,8 @@ export function createLocalCommands(
 
     // async: a throw (the clock) becomes a rejection, like every other failure of a command.
     async createBaitSite(site) {
-      if (!inDateWindow(site.occurredAt)) return 'dateOutOfRange'
+      const dateOutcome = inDateWindow(site.occurredAt)
+      if (dateOutcome !== null) return dateOutcome
       // The site's id first, then its INSTALLED's.
       const baitSiteId = ids.newId()
       const installationId = ids.newId()
@@ -146,7 +155,8 @@ export function createLocalCommands(
     async recordEvent(projectId, site, event) {
       // The date first: a future date is refused for what it is, even when the sequence would
       // also be refused, so the screen names the real problem.
-      if (!inDateWindow(event.occurredAt)) return 'dateOutOfRange'
+      const dateOutcome = inDateWindow(event.occurredAt)
+      if (dateOutcome !== null) return dateOutcome
       // Born before the sequence check: with the same occurredAt, the id decides the event's place.
       const eventId = ids.newId()
       const occurredAt = occurredAtOrNow(event.occurredAt)

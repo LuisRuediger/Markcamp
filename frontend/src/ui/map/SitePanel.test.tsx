@@ -113,8 +113,8 @@ async function rejectedProject(store: LocalStore) {
   await store.enqueue(recordEvent('e-2', 'CAPTURED', local(11, 4)))
 }
 
-/** The real commands over the fake store: ids id-1, id-2…, the clock at 12/11 12:00 local. */
-function realCommands(store: LocalStore) {
+/** The real commands over the fake store: ids id-1, id-2…, the clock at 12/11 12:00 local by default. */
+function realCommands(store: LocalStore, now = new Date(2026, 10, 12, 12, 0)) {
   let next = 0
   return createLocalCommands(
     {
@@ -124,7 +124,7 @@ function realCommands(store: LocalStore) {
       },
     },
     { newId: () => `id-${++next}` },
-    () => new Date(2026, 10, 12, 12, 0),
+    () => now,
   )
 }
 
@@ -158,7 +158,6 @@ function Harness({
       species={species}
       local={session}
       commands={commands}
-      historyTop={null}
       onClose={onClose}
       onRecordingChange={onRecordingChange}
     />
@@ -212,7 +211,7 @@ function historyRows(): HTMLElement[] {
   return [...panel().querySelectorAll<HTMLElement>('.history__row')]
 }
 
-/** A timeline row on one line, as eventSummary says it: "type · detail". */
+/** A timeline row on one line: "type · detail". */
 function rowText(row: HTMLElement): string {
   const titleText = row.querySelector('.history__title')?.textContent ?? ''
   const detail = row.querySelector('.history__detail')?.textContent ?? ''
@@ -252,14 +251,107 @@ function rowsWithIdentify(): string[] {
     .map(rowText)
 }
 
-describe('compact', () => {
-  test('the last 2 records, newest first, read only', async () => {
-    await setup((store) => confirmedSite(store, CAPTURED_HISTORY))
+/** Compact's record rows (EE3 of slice F5-2c), top to bottom. */
+function recentRows(): HTMLElement[] {
+  return within(panel()).queryAllByRole('listitem')
+}
 
-    const recent = within(panel()).getAllByRole('listitem').map((item) => item.textContent)
-    expect(recent).toEqual(['Captura · 10/11, 10:00 · Jataí', 'Atividade · 09/11, 10:00'])
+/** A compact row as "type · detail", from its two parts. */
+function recentText(row: HTMLElement): string {
+  const titleText = row.querySelector('.recent__title')?.textContent ?? ''
+  const detail = row.querySelector('.recent__detail')?.textContent ?? ''
+  return `${titleText} · ${detail}`
+}
+
+describe('compact', () => {
+  test('(g1) the last 3 records, newest first, as a small timeline; read only', async () => {
+    // INSTALLED 03/11, CAPTURED 04/11, IDENTIFIED 05/11 (Jataí), INSPECTED 06/11: the
+    // installation is the fourth from the end, so not shown.
+    await setup((store) =>
+      confirmedSite(store, [
+        event('e-1', 'INSTALLED', local(11, 3)),
+        event('e-2', 'CAPTURED', local(11, 4)),
+        identified('e-3', 'e-2', JATAI.id, local(11, 5)),
+        event('e-4', 'INSPECTED', local(11, 6)),
+      ]),
+    )
+
+    const rows = recentRows()
+    expect(within(panel()).getByRole('heading', { name: ptBR.map.panelRecent })).toBeTruthy()
+    expect(rows.map(recentText)).toEqual([
+      'Inspeção · 06/11, 10:00',
+      'Identificação · 05/11, 10:00 · Jataí · captura de 04/11',
+      'Captura · 04/11, 10:00 · Jataí',
+    ])
+    // A record that changes the status: that status's mark; one that changes none: the grey dot.
+    const dots = rows.map((row) => {
+      const mark = row.querySelector('.recent__dot .status-mark')
+      return mark === null ? (row.querySelector('.recent__dot .recent__dot-neutral') === null ? null : 'neutral') : mark.className
+    })
+    expect(dots).toEqual(['neutral', 'neutral', 'status-mark status-mark--captured'])
+    // The line down to the next row's dot, under every dot but the last.
+    expect(rows.map((row) => row.querySelector('.recent__line') !== null)).toEqual([true, true, false])
     expect(within(panel()).queryByRole('button', { name: ptBR.sites.voidAction })).toBeNull()
     expect(within(panel()).queryByRole('button', { name: ptBR.sites.identifyAction })).toBeNull()
+  })
+
+  test('(g1) a status-changing record has its status mark: every status of CAPTURED_HISTORY', async () => {
+    await setup((store) => confirmedSite(store, CAPTURED_HISTORY))
+
+    expect(recentRows().map((row) => row.querySelector('.recent__dot .status-mark')?.className)).toEqual([
+      'status-mark status-mark--captured',
+      'status-mark status-mark--active',
+      'status-mark status-mark--armed',
+    ])
+  })
+
+  describe('(g2) EE5: one record while a rejection box is shown', () => {
+    // Four confirmed records: three would show without a rejection.
+    const FOUR = [
+      event('e-1', 'INSTALLED', local(11, 3)),
+      event('e-2', 'INSPECTED', local(11, 5)),
+      event('e-3', 'ACTIVITY', local(11, 9)),
+      event('e-4', 'CAPTURED', local(11, 10), JATAI.id),
+    ]
+
+    test('a site rejection: the last record only, under "Último registro"', async () => {
+      await setup(async (store) => {
+        await confirmedSite(store, FOUR)
+        await rejected(store, recordEvent('e-5', 'INSPECTED', local(11, 12, 15, 30)))
+      })
+
+      expect(within(panel()).getByText('Não foi possível salvar: Inspeção de 12/11, 15:30.')).toBeTruthy()
+      expect(within(panel()).getByRole('heading', { name: ptBR.map.panelLast })).toBeTruthy()
+      expect(within(panel()).queryByRole('heading', { name: ptBR.map.panelRecent })).toBeNull()
+      expect(recentRows()).toHaveLength(1)
+      expect(recentRows()[0]?.querySelector('.recent__line')).toBeNull()
+    })
+
+    test('a project rejection: the same', async () => {
+      // The site and its capture are queued behind the project: two records.
+      await setup(rejectedProject)
+
+      expect(within(panel()).getByText(ptBR.sites.projectRejected)).toBeTruthy()
+      expect(within(panel()).getByRole('heading', { name: ptBR.map.panelLast })).toBeTruthy()
+      expect(recentRows().map(recentText)).toEqual(['Captura · 04/11, 10:00'])
+      expect(recentRows()[0]?.querySelector('.recent__line')).toBeNull()
+    })
+
+    test('an invalid history with no rejection has no box: 3 records, "Últimos registros"', async () => {
+      await setup((store) =>
+        confirmedSite(store, [
+          event('e-1', 'INSTALLED', local(11, 3)),
+          event('e-2', 'LOST', local(11, 4)),
+          event('e-3', 'INSPECTED', local(11, 5)),
+          event('e-4', 'INSPECTED', local(11, 6)),
+        ]),
+      )
+
+      expect(within(panel()).getByText('Histórico inválido · desde 04/11')).toBeTruthy()
+      expect(within(panel()).getByRole('heading', { name: ptBR.map.panelRecent })).toBeTruthy()
+      expect(within(panel()).queryByRole('heading', { name: ptBR.map.panelLast })).toBeNull()
+      expect(recentRows()).toHaveLength(3)
+    })
   })
 
   test('a CAPTURED site: the recordable types, never "Identificação"; a tap opens the form for its type', async () => {
@@ -740,7 +832,9 @@ describe('Identificar espécie: the chip and the picker', () => {
     ['a refused sequence without a reason', async () => PLAIN_REFUSAL, ptBR.sites.identifyFailed],
     // (r4) DD3: the reasons speak of a date; an identification keeps its own text.
     ['(r4) a refused sequence with a reason', async () => REFUSAL_BREAKS_LATER, ptBR.sites.identifyFailed],
-    ["'dateOutOfRange'", async () => 'dateOutOfRange', ptBR.sites.dateOutOfRange],
+    // (t5) of the fixes of slice F5-2c: dated now, only a wrong device clock gives these.
+    ["(t5) 'dateInFuture'", async () => 'dateInFuture', ptBR.sites.identifyFailed],
+    ["(t5) 'dateTooEarly'", async () => 'dateTooEarly', ptBR.sites.identifyFailed],
     ["'notReady'", async () => 'notReady', ptBR.sites.saveFailed],
     [
       'a rejected promise',
@@ -1239,22 +1333,23 @@ describe('the record form (slice F5-2b; the cases of the deleted Record screen, 
       expect(t.recordEvent.mock.calls[0]?.[2].occurredAt).toBe(toHistoryInstant(new Date(2026, 10, 5, 8, 15).toISOString()))
     })
 
-    test("(EE2) a future date is not blocked by the input: recordEvent gets it, and 'dateOutOfRange' shows the app's text", async () => {
+    test("(EE2) a future date is not blocked by the input: recordEvent gets it, and 'dateInFuture' shows the app's text", async () => {
       const t = await inForm('INSPECTED')
-      t.recordEvent.mockImplementation(async () => 'dateOutOfRange')
+      t.recordEvent.mockImplementation(async () => 'dateInFuture')
 
       fireEvent.click(within(t.form()).getByRole('button', { name: ptBR.sites.changeDate }))
       fireEvent.change(within(t.form()).getByLabelText(ptBR.sites.dateLabel), { target: { value: '2999-01-10T08:15' } })
       fireEvent.click(t.save())
 
       expect(t.recordEvent.mock.calls[0]?.[2].occurredAt).toBe(toHistoryInstant(new Date(2999, 0, 10, 8, 15).toISOString()))
-      expect((await within(t.form()).findByRole('alert')).textContent).toBe(ptBR.sites.dateOutOfRange)
+      expect((await screen.findByRole('alert')).textContent).toBe(ptBR.sites.dateInFuture)
       expect(t.onRecordingChange.mock.calls).toEqual([[true]])
     })
 
     test.each<[string, () => Promise<RecordOutcome | DateOutcome>, string]>([
       ['a refused sequence without a reason', async () => PLAIN_REFUSAL, ptBR.sites.invalidSequence],
-      // (r3) DD3: each reason in its words, the dates as "DD/MM, HH:mm".
+      // (r3) DD3: each reason in its words, the dates as "DD/MM, HH:mm"; since the fixes of slice
+      // F5-2c (FF1) the words also depend on the type being recorded, a capture here.
       [
         '(r3) before the installation',
         async () => ({ kind: 'invalidSequence', reason: { kind: 'beforeInstallation', installedAt: local(11, 3, 9, 5) } }),
@@ -1263,15 +1358,17 @@ describe('the record form (slice F5-2b; the cases of the deleted Record screen, 
       [
         '(r3) not allowed at that date',
         async () => ({ kind: 'invalidSequence', reason: { kind: 'notAllowed', status: 'EMPTY', since: local(11, 20, 17, 45) } }),
-        'Status da isca nessa data: Vazia (desde 20/11, 17:45). Escolha outra data.',
+        'Não dá para registrar uma captura nessa data: a isca já tinha saído do ponto em 20/11, 17:45. Escolha outra data.',
       ],
       [
         '(r3) breaks a later event',
-        async () => REFUSAL_BREAKS_LATER,
-        'Com essa data, um registro seguinte deixaria de ser possível: Perda de 02/12, 10:15. Escolha outra data ou apague antes esse registro.',
+        async () => ({ kind: 'invalidSequence', reason: { kind: 'breaksLater', type: 'ACTIVITY', occurredAt: local(12, 2, 10, 15) } }),
+        'Com essa data, esta captura ficaria antes da atividade de 02/12, 10:15, e uma atividade não pode vir logo depois de uma captura. Escolha outra data ou apague antes a atividade.',
       ],
-      ["'dateOutOfRange'", async () => 'dateOutOfRange', ptBR.sites.dateOutOfRange],
-      ["'notReady'", async () => 'notReady', ptBR.sites.saveFailed],
+      // (t2) of the fixes of slice F5-2c: which side of the date window, and the save failure, as they come out.
+      ["(t2) 'dateInFuture'", async () => 'dateInFuture', 'Essa data e hora estão no futuro. Escolha uma data passada ou toque em "usar agora".'],
+      ["(t2) 'dateTooEarly'", async () => 'dateTooEarly', 'Essa data é anterior a 2000. Confira o ano.'],
+      ["(t2) 'notReady'", async () => 'notReady', 'Não foi possível salvar no celular. Tente de novo.'],
       [
         'a rejected promise',
         async () => {
@@ -1279,7 +1376,7 @@ describe('the record form (slice F5-2b; the cases of the deleted Record screen, 
         },
         ptBR.sites.saveFailed,
       ],
-    ])('%s: its alert in the form, everything kept, Salvar enabled again', async (_name, outcome, text) => {
+    ])('%s: its alert above the panel (EE4), everything kept, Salvar enabled again', async (_name, outcome, text) => {
       const t = await inForm('CAPTURED')
       t.recordEvent.mockImplementation(outcome)
       fireEvent.change(t.species(), { target: { value: 'sp-jatai' } })
@@ -1288,7 +1385,7 @@ describe('the record form (slice F5-2b; the cases of the deleted Record screen, 
 
       fireEvent.click(t.save())
 
-      expect((await within(t.form()).findByRole('alert')).textContent).toBe(text)
+      expect((await screen.findByRole('alert')).textContent).toBe(text)
       expect(t.species().value).toBe('sp-jatai')
       expect(within(t.form()).getByLabelText<HTMLInputElement>(ptBR.sites.dateLabel).value).toBe('2026-11-05T08:15')
       expect(t.save().disabled).toBe(false)
@@ -1314,12 +1411,7 @@ describe('the record form (slice F5-2b; the cases of the deleted Record screen, 
 
       fireEvent.click(screen.getByRole('button', { name: ptBR.sites.save }))
 
-      await waitFor(() =>
-        expect(within(panel()).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-          'Inspeção · 12/11, 12:00',
-          'Instalação · 03/11, 10:00',
-        ]),
-      )
+      await waitFor(() => expect(recentRows().map(recentText)).toEqual(['Inspeção · 12/11, 12:00', 'Instalação · 03/11, 10:00']))
     })
   })
 
@@ -1330,10 +1422,212 @@ describe('the record form (slice F5-2b; the cases of the deleted Record screen, 
 
     fireEvent.click(t.save())
 
-    expect((await within(t.form()).findByRole('alert')).textContent).toBe(
-      'A isca foi instalada em 03/11, 10:00. Escolha uma data depois disso.',
-    )
+    expect((await screen.findByRole('alert')).textContent).toBe('A isca foi instalada em 03/11, 10:00. Escolha uma data depois disso.')
     expect(await t.store.queuedItems()).toEqual([])
+  })
+
+  // (t2) of the fixes of slice F5-2c (FF1): each refusal in plain words, through the real
+  // commands over the fake store, the clock at 04/12 12:00 local. The site's history, the type
+  // recorded and the date typed give the reason; nothing is queued.
+  describe('(t2) with the real commands: why the date is refused, in plain words', () => {
+    const at = (month: number, day: number, hour = 8) => event(`e-${month}-${day}`, 'INSTALLED', local(month, day, hour))
+    const on = (type: BaitSiteEventType, month: number, day: number, hour = 8) => ({ ...at(month, day, hour), type })
+    // Captured 22/11, lost 24/11, installed again 28/11: ARMED.
+    const LOST_THEN_ARMED = [at(11, 20), on('CAPTURED', 11, 22), on('LOST', 11, 24), at(11, 28)]
+
+    test.each<[string, RecordableType, LocalEvent[], string, string]>([
+      [
+        '(1) an installation while one is installed',
+        'INSTALLED',
+        [at(11, 20), on('REMOVED', 11, 28)],
+        '2026-11-25T08:00',
+        'Não dá para registrar uma instalação nessa data: já havia uma isca instalada neste ponto. Escolha outra data.',
+      ],
+      [
+        '(2) a removal while the bait had a capture',
+        'REMOVED',
+        [at(11, 20), on('CAPTURED', 11, 28), on('LOST', 11, 30)],
+        '2026-11-29T08:00',
+        'Não dá para registrar uma retirada nessa data: a isca tinha uma captura, de 28/11, 08:00 (isca com captura sai pela coleta). Escolha outra data.',
+      ],
+      [
+        '(3) a capture after the bait left the site',
+        'CAPTURED',
+        [at(11, 20), on('REMOVED', 11, 28), at(12, 1)],
+        '2026-11-29T08:00',
+        'Não dá para registrar uma captura nessa data: a isca já tinha saído do ponto em 28/11, 08:00. Escolha outra data.',
+      ],
+      [
+        '(4) a collection before any capture',
+        'COLLECTED',
+        [at(11, 25), on('CAPTURED', 11, 29)],
+        '2026-11-27T08:00',
+        'Não dá para registrar uma coleta nessa data: a isca ainda não tinha captura. Escolha outra data.',
+      ],
+      [
+        '(5) an activity while the bait had a capture',
+        'ACTIVITY',
+        LOST_THEN_ARMED,
+        '2026-11-23T08:00',
+        'Não dá para registrar uma atividade nessa data: a isca já tinha uma captura, de 22/11, 08:00. Escolha outra data.',
+      ],
+      [
+        '(6) an activity after the capture was lost',
+        'ACTIVITY',
+        LOST_THEN_ARMED,
+        '2026-11-26T08:00',
+        'Não dá para registrar uma atividade nessa data: a captura tinha se perdido em 24/11, 08:00. Escolha outra data.',
+      ],
+      [
+        'breaksLater: a loss before a collection',
+        'LOST',
+        [at(11, 20), on('CAPTURED', 11, 25), on('COLLECTED', 11, 30, 10), at(12, 1), on('CAPTURED', 12, 2)],
+        '2026-11-28T08:00',
+        'Com essa data, esta perda ficaria antes da coleta de 30/11, 10:00, e uma coleta não pode vir logo depois de uma perda. Escolha outra data ou apague antes a coleta.',
+      ],
+    ])('%s', async (_name, type, events, typed, text) => {
+      const t = await inForm(type, (store) => confirmedSite(store, events, SPECIES), {
+        commands: (store) => realCommands(store, new Date(2026, 11, 4, 12, 0)),
+      })
+      fireEvent.click(within(t.form()).getByRole('button', { name: ptBR.sites.changeDate }))
+      fireEvent.change(within(t.form()).getByLabelText(ptBR.sites.dateLabel), { target: { value: typed } })
+
+      fireEvent.click(t.save())
+
+      expect((await screen.findByRole('alert')).textContent).toBe(text)
+      expect(await t.store.queuedItems()).toEqual([])
+    })
+  })
+
+  // (t4) of the fixes of slice F5-2c (FF2): the box speaks of what was tried, so it goes as soon
+  // as the date or the species changes; not by itself.
+  describe('(t4) FF2: a change to the form removes the box', () => {
+    /** A capture form with a date typed, then a Salvar that recordEvent refuses: the box shown. */
+    async function refused() {
+      const t = await inForm('CAPTURED')
+      t.recordEvent.mockImplementation(async () => PLAIN_REFUSAL)
+      fireEvent.click(within(t.form()).getByRole('button', { name: ptBR.sites.changeDate }))
+      const dateInput = () => within(t.form()).getByLabelText<HTMLInputElement>(ptBR.sites.dateLabel)
+      fireEvent.change(dateInput(), { target: { value: '2026-11-05T08:15' } })
+      fireEvent.click(t.save())
+      expect((await screen.findByRole('alert')).textContent).toBe(ptBR.sites.invalidSequence)
+      return { ...t, dateInput }
+    }
+
+    test('typing a new date', async () => {
+      const t = await refused()
+
+      fireEvent.change(t.dateInput(), { target: { value: '2026-11-06T08:15' } })
+
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    test('"usar agora"', async () => {
+      const t = await refused()
+
+      fireEvent.click(within(t.form()).getByRole('button', { name: ptBR.sites.useNow }))
+
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    test('changing the species', async () => {
+      const t = await refused()
+
+      fireEvent.change(t.species(), { target: { value: 'sp-jatai' } })
+
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    test('nothing: the box stays, also after a while', async () => {
+      await refused()
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      })
+
+      expect(screen.queryByRole('alert')).toBeTruthy()
+    })
+
+    test('opening the date field without changing the value: the box stays', async () => {
+      const t = await inForm('INSPECTED')
+      t.recordEvent.mockImplementation(async () => PLAIN_REFUSAL)
+      fireEvent.click(t.save())
+      await screen.findByRole('alert')
+
+      fireEvent.click(within(t.form()).getByRole('button', { name: ptBR.sites.changeDate }))
+
+      expect(screen.queryByRole('alert')).toBeTruthy()
+    })
+  })
+
+  describe("(g3) EE4: the form's failure is a box of its own, just above the panel", () => {
+    /** The form for an inspection, then a Salvar that recordEvent refuses: the box shown. */
+    async function refused() {
+      const t = await inForm('INSPECTED')
+      t.recordEvent.mockImplementation(async () => PLAIN_REFUSAL)
+      fireEvent.click(t.save())
+      const alert = await screen.findByRole('alert')
+      return { ...t, alert }
+    }
+
+    test("the text in a role=\"alert\" outside the panel's section, as the section's previous sibling", async () => {
+      const t = await refused()
+
+      expect(t.alert.textContent).toBe(ptBR.sites.invalidSequence)
+      expect(t.form().contains(t.alert)).toBe(false)
+      expect(t.form().previousElementSibling).toBe(t.alert)
+      expect(t.alert.classList.contains('site-panel-alert')).toBe(true)
+    })
+
+    test('the X removes it', async () => {
+      const t = await refused()
+
+      fireEvent.click(t.close())
+
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    test('Escape removes it', async () => {
+      const t = await refused()
+
+      fireEvent.keyDown(t.save(), { key: 'Escape' })
+
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    test('a new Salvar removes it as the save starts; queued, the form closes', async () => {
+      const t = await refused()
+      let finish: (outcome: RecordOutcome) => void = () => {}
+      t.recordEvent.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+
+      fireEvent.click(t.save())
+      expect(screen.queryByRole('alert')).toBeNull()
+
+      await act(async () => finish('queued'))
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(historyButton()).toBeTruthy()
+    })
+
+    test('DD1 (a rejection arriving while the form is open) removes it', async () => {
+      const t = await refused()
+
+      await act(async () => {
+        await rejected(t.store, recordEvent('e-9', 'ACTIVITY', local(11, 12, 15, 30)))
+      })
+
+      await waitFor(() => expect(document.activeElement).toBe(title()))
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    test('refused, the X, the same type opened again: no box (it does not survive a change of mode)', async () => {
+      const t = await refused()
+
+      fireEvent.click(t.close())
+      fireEvent.click(typeButton('INSPECTED'))
+
+      expect(t.form()).toBeTruthy()
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
   })
 
   describe('a result that arrives after the form closed (decision L7)', () => {

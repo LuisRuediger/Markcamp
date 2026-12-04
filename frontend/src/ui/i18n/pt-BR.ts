@@ -2,6 +2,42 @@ import type { RecordableType } from '../../core/baitSiteRules'
 import type { BaitSiteEventType, BaitSiteStatus } from '../../core/baitSiteStateMachine'
 import type { SignInFailureKind } from '../../core/sessionStore'
 
+// The event types as nouns inside a sentence: lower case, no article. Every noun is feminine, and
+// the sentences below use "uma / a / da / esta" on that; a masculine type needs its own template.
+const eventNouns = {
+  INSTALLED: 'instalação',
+  ACTIVITY: 'atividade',
+  CAPTURED: 'captura',
+  LOST: 'perda',
+  COLLECTED: 'coleta',
+  REMOVED: 'retirada',
+  INSPECTED: 'inspeção',
+  IDENTIFIED: 'identificação',
+} satisfies Record<BaitSiteEventType, string>
+
+/**
+ * What the bait was like at the refused date (invalidStatusAtDate). The order matters: the first
+ * two lines depend on the type being recorded, then the status alone decides, in a switch with no
+ * default, so a new status does not compile without its line.
+ */
+function situationAtDate(type: RecordableType, status: BaitSiteStatus, since: string): string {
+  if (type === 'INSTALLED' && (status === 'ARMED' || status === 'ACTIVE' || status === 'CAPTURED'))
+    return 'já havia uma isca instalada neste ponto'
+  if (type === 'REMOVED' && status === 'CAPTURED')
+    return `a isca tinha uma captura, de ${since} (isca com captura sai pela coleta)`
+  switch (status) {
+    case 'EMPTY':
+      return `a isca já tinha saído do ponto em ${since}`
+    case 'ARMED':
+    case 'ACTIVE':
+      return 'a isca ainda não tinha captura'
+    case 'CAPTURED':
+      return `a isca já tinha uma captura, de ${since}`
+    case 'LOST':
+      return `a captura tinha se perdido em ${since}`
+  }
+}
+
 export const ptBR = {
   appTitle: 'MarkCamp',
   loading: 'Carregando…',
@@ -96,6 +132,8 @@ export const ptBR = {
     // The site panel (slice F4-7).
     panelClose: 'Fechar',
     panelRecent: 'Últimos registros',
+    // EE5 of slice F5-2c: compact shows only the last record while a rejection is shown.
+    panelLast: 'Último registro',
     panelHistory: 'Ver histórico completo',
     // New site with the crosshair (slice F5-1).
     aimHint: 'Arraste o mapa até o lugar da isca',
@@ -143,8 +181,10 @@ export const ptBR = {
     dateLabel: 'Data e hora',
     useNow: 'usar agora',
     save: 'Salvar',
-    saveFailed: 'Não foi possível salvar no aparelho. Tente de novo',
-    dateOutOfRange: 'A data precisa estar entre 2000 e agora.',
+    saveFailed: 'Não foi possível salvar no celular. Tente de novo.',
+    // The two sides of the date window (FF1 of the fixes of slice F5-2c), as the command gives them.
+    dateInFuture: 'Essa data e hora estão no futuro. Escolha uma data passada ou toque em "usar agora".',
+    dateTooEarly: 'Essa data é anterior a 2000. Confira o ano.',
     recordHeading: 'Registrar',
     historyHeading: 'Histórico',
     emptyHistory: 'Nenhum registro',
@@ -162,13 +202,20 @@ export const ptBR = {
     speciesOption: (commonName: string, scientificName: string) => `${commonName} (${scientificName})`,
     // The plain refusal: no reason to give (decision DD3 of slice F5-2b; checkNewEvent's reason null).
     invalidSequence: 'Este registro não é possível nesta data. Confira a data ou apague antes o registro que impede.',
-    // The reasons of a refused date (DD3), each from checkNewEvent's SequenceReason.
+    // The reasons of a refused date (DD3), each from checkNewEvent's SequenceReason, in plain words
+    // (FF1 of the fixes of slice F5-2c): they say why, and never show a status label (a lay user
+    // reads "isca vazia" as an installed bait with no capture).
     invalidBeforeInstallation: (dayMonthTime: string) =>
       `A isca foi instalada em ${dayMonthTime}. Escolha uma data depois disso.`,
-    invalidStatusAtDate: (status: string, dayMonthTime: string) =>
-      `Status da isca nessa data: ${status} (desde ${dayMonthTime}). Escolha outra data.`,
-    invalidBreaksLater: (event: string) =>
-      `Com essa data, um registro seguinte deixaria de ser possível: ${event}. Escolha outra data ou apague antes esse registro.`,
+    // notAllowed: what the bait was like at that date, by the type being recorded and the status
+    // there. type and status are the ones of the refusal; since is already formatted.
+    invalidStatusAtDate: (type: RecordableType, status: BaitSiteStatus, since: string) =>
+      `Não dá para registrar uma ${eventNouns[type]} nessa data: ${situationAtDate(type, status, since)}. Escolha outra data.`,
+    // breaksLater: the later event cannot come right after the new one. True because the later
+    // event that breaks always finds the site in the status the new event leaves (checked by
+    // (t3) in baitSiteRules.test.ts).
+    invalidBreaksLater: (newType: RecordableType, laterType: BaitSiteEventType, when: string) =>
+      `Com essa data, esta ${eventNouns[newType]} ficaria antes da ${eventNouns[laterType]} de ${when}, e uma ${eventNouns[laterType]} não pode vir logo depois de uma ${eventNouns[newType]}. Escolha outra data ou apague antes a ${eventNouns[laterType]}.`,
     // The trash button's accessible name (decision AA10 of slice F5-2a): inside it is still a void.
     voidAction: 'Apagar registro',
     confirmVoid: 'Apagar registro',

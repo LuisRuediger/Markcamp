@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { toHistoryInstant, type HistoryInstant } from '../core/historyOrder'
-import { formatDayMonth, formatDayMonthTime, fromLocalInputValue, toLocalInputValue } from './dateTime'
+import { formatDayMonth, formatDayMonthTime, fromLocalInputValue } from './dateTime'
 
 // Every date is built with the local Date constructor, so the expectations hold in any time
 // zone the tests run in.
@@ -11,18 +11,8 @@ function localInstant(...parts: [number, number, number, number, number]): Histo
   return instant
 }
 
-test('toLocalInputValue gives YYYY-MM-DDTHH:mm in local time, zero-padded', () => {
-  expect(toLocalInputValue(new Date(2026, 10, 12, 15, 30))).toBe('2026-11-12T15:30')
-  expect(toLocalInputValue(new Date(2026, 0, 5, 7, 4, 59))).toBe('2026-01-05T07:04')
-})
-
 test('fromLocalInputValue reads the value as local time', () => {
   expect(fromLocalInputValue('2026-11-12T15:30')).toBe(localInstant(2026, 10, 12, 15, 30))
-})
-
-test('round trip: a local date to the input value and back to the same instant', () => {
-  const date = new Date(2026, 1, 28, 23, 59)
-  expect(fromLocalInputValue(toLocalInputValue(date))).toBe(localInstant(2026, 1, 28, 23, 59))
 })
 
 test.each(['', 'abc', '2026-11-12', '2026-13-12T10:00', '2026-11-12T25:00', '2026-11-12T10:00Z', '2026-11-12T10:00-03:00'])(

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { toHistoryInstant } from '../../core/historyOrder'
-import type { LocalCommands } from '../../core/localCommands'
+import type { DateOutcome, LocalCommands } from '../../core/localCommands'
 import type { SubmitOutcome } from '../../core/localSession'
 import { ptBR } from '../i18n/pt-BR'
 import NewSitePanel from './NewSitePanel'
@@ -130,7 +130,8 @@ describe('Salvar', () => {
 
     fireEvent.click(t.save())
 
-    expect((await screen.findByRole('alert')).textContent).toBe(ptBR.sites.saveFailed)
+    // (t2) of the fixes of slice F5-2c: the text as it comes out.
+    expect((await screen.findByRole('alert')).textContent).toBe('Não foi possível salvar no celular. Tente de novo.')
     expect(t.onSaved).not.toHaveBeenCalled()
     expect(t.name().value).toBe('Ipê')
     await waitFor(() => expect(t.save().disabled).toBe(false))
@@ -147,29 +148,33 @@ describe('Salvar', () => {
     expect(t.name().value).toBe('Isca 3')
   })
 
-  test("'dateOutOfRange' shows its alert and stays, with the name kept", async () => {
+  // (t2) of the fixes of slice F5-2c: which side of the window, as the command said it.
+  test.each<[DateOutcome, string]>([
+    ['dateInFuture', 'Essa data e hora estão no futuro. Escolha uma data passada ou toque em "usar agora".'],
+    ['dateTooEarly', 'Essa data é anterior a 2000. Confira o ano.'],
+  ])("'%s' shows its alert and stays, with the name kept", async (outcome, text) => {
     const t = setup()
-    t.createBaitSite.mockResolvedValue('dateOutOfRange')
+    t.createBaitSite.mockResolvedValue(outcome)
     fireEvent.change(t.name(), { target: { value: 'Ipê' } })
 
     fireEvent.click(t.save())
 
-    expect((await screen.findByRole('alert')).textContent).toBe(ptBR.sites.dateOutOfRange)
+    expect((await screen.findByRole('alert')).textContent).toBe(text)
     expect(t.onSaved).not.toHaveBeenCalled()
     expect(t.name().value).toBe('Ipê')
     await waitFor(() => expect(t.save().disabled).toBe(false))
   })
 
-  test("(EE2) a future date is not blocked by the input: createBaitSite gets it, and 'dateOutOfRange' shows the app's text", async () => {
+  test("(EE2) a future date is not blocked by the input: createBaitSite gets it, and 'dateInFuture' shows the app's text", async () => {
     const t = setup()
-    t.createBaitSite.mockResolvedValue('dateOutOfRange')
+    t.createBaitSite.mockResolvedValue('dateInFuture')
 
     fireEvent.click(screen.getByRole('button', { name: ptBR.sites.changeDate }))
     fireEvent.change(screen.getByLabelText(ptBR.sites.dateLabel), { target: { value: '2999-01-10T08:15' } })
     fireEvent.click(t.save())
 
     expect(t.createBaitSite.mock.calls[0]?.[0].occurredAt).toBe(toHistoryInstant(new Date(2999, 0, 10, 8, 15).toISOString()))
-    expect((await screen.findByRole('alert')).textContent).toBe(ptBR.sites.dateOutOfRange)
+    expect((await screen.findByRole('alert')).textContent).toBe(ptBR.sites.dateInFuture)
     expect(t.onSaved).not.toHaveBeenCalled()
   })
 

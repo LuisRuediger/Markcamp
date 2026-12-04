@@ -231,6 +231,20 @@ main.map-screen {
   padding: 0;
   height: calc(100dvh - var(--bottom-nav-height) - env(safe-area-inset-bottom));
   overflow: hidden;
+  /* The site panel's one height, in every mode and for every site (decision EE3 of slice
+     F5-2c): the content height of the compact panel in its fullest case (4 type buttons, 3
+     records), so that case neither scrolls nor leaves space. The form's error box (EE4) sits on
+     it. From the rules below, top to bottom (the 13 px headings are line-height: normal, 17 px
+     with IBM Plex Sans):
+       8    .site-panel's padding-top
+       44   the header row (the 44 px close button)
+       12 + 22 - 10   gap, the status line (its 22 px mark), its margin-top
+       12 + 17 + 8 + 48 + 8 + 48   gap, "Registrar", .site-panel__types' margin-top, 2 rows
+       12 + 17 + 2 + 3 × 36   gap, "Últimos registros", .site-panel__events' margin-top, 3 rows
+       12 + 44   gap, "Ver histórico completo"
+       4    .site-panel's padding-bottom
+     = 416 px. A change to any of them changes this sum. */
+  --site-panel-height: 416px;
 }
 
 /* z-index 0: Leaflet's panes and controls (z-index up to 1000) stay inside the map, under the
@@ -738,15 +752,16 @@ main.map-screen {
 /* The open site's panel (decisions Y3 and Y10 of slice F4-7): the stack panel's place, over
    the centre button and the scale, leaving Leaflet's attribution visible under it (ADR 0007
    decision 10). Values from the mockups "F4-7 · Painel da isca" and "F5-2a · Painel compacto…".
-   Compact, it does not scroll even in its fullest case (4 types, 2 records, or a rejection and
-   2 records, on a 390 × 844 screen): the stack panel's max-height and the scroll are only a
-   safety net. */
+   One height in every mode and for every site (EE3 of slice F5-2c, --site-panel-height on
+   .map-screen): smaller content leaves space, the history scrolls in its list only. The stack
+   panel's max-height and the scroll are only a safety net, for a screen too short for it. */
 .site-panel {
   position: absolute;
   left: 12px;
   right: 12px;
   bottom: 22px;
   z-index: 1;
+  height: var(--site-panel-height);
   max-height: calc(100% - 140px - env(safe-area-inset-top));
   overflow-y: auto;
   /* The content sliding in (BB5) is not drawn outside the card. */
@@ -766,16 +781,19 @@ main.map-screen {
 }
 
 /* The mode's content (slice F5-2b): one box, so it can slide (BB5) while the card stays. It
-   lays its children out as the card did, with the card's gap. */
+   lays its children out as the card did, with the card's gap, and fills the card (EE3), so
+   each mode can put something at its foot and the history's list is the only scroller. */
 .site-panel__content {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
 /* BB5: going in (to the history or the form) the new content enters from the right; going back
-   to compact, the compact content from the left. Only the entering content moves, and the card
-   (its height, and the history's top) changes at once. None when the panel opens, and none for
+   to compact, the compact content from the left. Only the entering content moves; the card
+   keeps its one height (EE3). None when the panel opens, and none for
    whoever asked the system for less motion. */
 @media (prefers-reduced-motion: no-preference) {
   @keyframes site-panel-in {
@@ -877,12 +895,98 @@ main.map-screen {
   list-style: none;
 }
 
-.site-panel__events li {
+/* Compact's records as a small timeline (EE3 of slice F5-2c), from the mockup "EE3 (b) · Uma
+   altura só": the full history's dots and line at 12 px, the type and its detail on one line. */
+.recent__row {
   min-height: 36px;
   display: flex;
   align-items: center;
+  gap: 12px;
+}
+
+.recent__dot {
+  position: relative;
+  flex: none;
+  align-self: stretch;
+  width: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* The status the record leaves the site in, with the status marks' looks, at 12 px. Borders:
+   Armada and Vazia as the mockup has them at 12 px (2.5 px solid, 2 px dashed); the filled ones
+   the full history's 16 px values scaled (2 px white border to 1.5 px; its 1 px ring kept, a
+   0.75 px ring does not draw evenly). */
+.site-panel .recent__dot .status-mark {
+  display: block;
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  box-sizing: border-box;
+}
+
+.site-panel .recent__dot .status-mark--armed {
+  border-width: 2.5px;
+}
+
+.site-panel .recent__dot .status-mark--empty {
+  border-width: 2px;
+}
+
+.site-panel .recent__dot .status-mark--active {
+  border: 1.5px solid #fff;
+  box-shadow: 0 0 0 1px var(--color-active);
+}
+
+.site-panel .recent__dot .status-mark--captured {
+  border: 1.5px solid #fff;
+  box-shadow: 0 0 0 1px var(--color-honey);
+}
+
+.site-panel .recent__dot .status-mark--lost {
+  border: 1.5px solid #fff;
+  box-shadow: 0 0 0 1px var(--color-muted);
+}
+
+/* A record that changes no status (inspection, identification): the history's grey dot. */
+.recent__dot-neutral {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  /* The design's grey dot; the same value as --color-border. */
+  background: #C9CEC6;
+}
+
+/* From just under the dot down to the next row's dot. */
+.recent__line {
+  position: absolute;
+  left: 5px;
+  top: calc(50% + 8px);
+  width: 2px;
+  height: 24px;
+  /* The design's line; no token has this value. */
+  background: #E1E5DE;
+}
+
+.recent__title {
+  flex: none;
   font-size: 14px;
-  border-bottom: 1px solid var(--color-divider);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 6 px after the type; cut with an ellipsis, never wrapped. */
+.recent__detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: -6px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .site-panel .site-panel__empty {
@@ -891,7 +995,10 @@ main.map-screen {
   color: var(--color-text-secondary);
 }
 
+/* At the foot of the panel, always at the same place on the screen (EE3): the free space is
+   above it. */
 .site-panel__history {
+  margin-top: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -968,21 +1075,12 @@ main.map-screen {
   display: none;
 }
 
-/* The full history (decision AA3 of slice F5-2a): the same card, from just under the header
-   card (MapScreen measures it and sets top inline; this top is only until then) to where it
-   is. The title, the status and the rejection stay at the top; only the list scrolls. Values
-   from the mockup "F5-2a · Histórico, opção B: linha do tempo do design". */
+/* The full history (decision AA3 of slice F5-2a): the same card at the same height (EE3 of
+   slice F5-2c). The title, the status and the rejection stay at the top; only the list scrolls.
+   Values from the mockup "F5-2a · Histórico, opção B: linha do tempo do design". */
 .site-panel--history {
-  top: calc(80px + env(safe-area-inset-top));
-  max-height: none;
   overflow: hidden;
   padding-bottom: 0;
-}
-
-/* The content box fills the card, so the list is still the only element that scrolls. */
-.site-panel--history > .site-panel__content {
-  flex: 1;
-  min-height: 0;
 }
 
 .history {
@@ -1218,9 +1316,11 @@ main.map-screen {
   cursor: pointer;
 }
 
+/* Honey, like every other "Salvar" of the app (DD4 of slice F5-2c). */
 .identify__save {
-  background: var(--color-text);
-  color: #fff;
+  background: var(--color-honey);
+  color: var(--color-on-honey);
+  font-weight: 700;
   border: none;
 }
 
@@ -1260,11 +1360,19 @@ main.map-screen {
   color: var(--color-text-secondary);
 }
 
+/* It fills the content box, so "Salvar" sits at the foot of the panel's one height (EE3 of
+   slice F5-2c, mockup "EE3 (b) · Registrar captura com a data aberta"). */
 .record-form {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
   margin: 0;
+}
+
+.record-form .new-site-panel__save {
+  margin-top: auto;
 }
 
 /* "Espécie" and, opened, "Data e hora" (DateTimeField's label). */
@@ -1426,11 +1534,35 @@ main.map-screen--aiming {
   transform: translateY(calc(-1 * var(--keyboard-lift, 0px)));
 }
 
-/* The site panel's form (BB4 of slice F5-2b): the same lift, for the panel and Leaflet's bottom
-   controls only. The centre button stays, and a notice is at the top meanwhile. */
+/* The site panel's form (BB4 of slice F5-2b): the same lift, for the panel, its error box (EE4
+   of slice F5-2c) and Leaflet's bottom controls only. The centre button stays, and a notice is
+   at the top meanwhile. */
 .map-screen--recording .site-panel,
+.map-screen--recording .site-panel-alert,
 .map-screen--recording .leaflet-map .leaflet-bottom {
   transform: translateY(calc(-1 * var(--keyboard-lift, 0px)));
+}
+
+/* Why the site panel's form did not save (EE4 of slice F5-2c, mockup "F5-2c · EE4"): a box of
+   its own just above the panel, 8 px over it, so the panel never grows for a message. The
+   alert's look (.site-panel__alert) with the floating shadow; a longer text grows it upwards.
+   On the panel's one height, not its box: smaller only on a screen too short for it (the
+   max-height), where the box then floats higher. */
+.site-panel-alert {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(22px + var(--site-panel-height) + 8px);
+  z-index: 1;
+  box-sizing: border-box;
+  padding: 10px 14px 12px;
+  border-radius: 14px;
+  /* The design's alert background; no token has this value. */
+  background: #FDE7DD;
+  color: var(--color-alert);
+  font-size: 14px;
+  line-height: 1.4;
+  box-shadow: 0 4px 14px rgba(22, 32, 26, 0.18);
 }
 
 /* A notice while the site panel's form is open (BB2-b of slice F5-2b): at the top, just under

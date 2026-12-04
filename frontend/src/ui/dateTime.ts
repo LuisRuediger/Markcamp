@@ -11,11 +11,6 @@ function pad(value: number): string {
 // A date alone ("2026-11-12") would be read as UTC midnight by Date, so it is refused.
 const LOCAL_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/
 
-/** `YYYY-MM-DDTHH:mm` in local time: the value of a datetime-local input. */
-export function toLocalInputValue(date: Date): string {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
 /** A datetime-local value as a history instant; null for an empty or invalid value. */
 export function fromLocalInputValue(value: string): HistoryInstant | null {
   if (!LOCAL_DATE_TIME.test(value)) return null

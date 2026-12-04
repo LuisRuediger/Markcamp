@@ -3,7 +3,7 @@ import type { BaitSiteEventType } from '../core/baitSiteStateMachine'
 import { toHistoryInstant, type HistoryInstant } from '../core/historyOrder'
 import { mergeProject, type BaitSiteView, type EventView } from '../core/localMerge'
 import type { LocalEvent, LocalSpecies, QueueItem } from '../core/localStore'
-import { eventLines, eventSummary, siteSummary } from './siteText'
+import { eventLines, siteSummary } from './siteText'
 
 const P = 'p-1'
 const JATAI: LocalSpecies = { id: 'sp-jatai', scientificName: 'Tetragonisca angustula', commonName: 'Jataí' }
@@ -76,7 +76,7 @@ describe('siteSummary', () => {
   })
 })
 
-describe('eventLines and eventSummary', () => {
+describe('eventLines', () => {
   test('a capture with a species: the type, then the date and time and the species', () => {
     const site = siteWith([INSTALLED, CAPTURE])
 
@@ -96,7 +96,7 @@ describe('eventLines and eventSummary', () => {
     })
   })
 
-  test.each(['e-1', 'e-2', 'e-3'])('eventSummary is title · detail, with no pending mark: %s', (id) => {
+  test.each(['e-1', 'e-2', 'e-3'])('no pending mark: %s', (id) => {
     const site = siteWith(
       [INSTALLED, CAPTURE],
       [
@@ -116,10 +116,9 @@ describe('eventLines and eventSummary', () => {
         },
       ],
     )
-    const shown = eventOf(site, id)
-    const { title, detail } = eventLines(site, shown, [JATAI])
+    const { title, detail } = eventLines(site, eventOf(site, id), [JATAI])
 
-    expect(eventSummary(site, shown, [JATAI])).toBe(`${title} · ${detail}`)
-    expect(eventSummary(site, shown, [JATAI])).not.toContain('aguardando envio')
+    expect(title).not.toContain('aguardando envio')
+    expect(detail).not.toContain('aguardando envio')
   })
 })
