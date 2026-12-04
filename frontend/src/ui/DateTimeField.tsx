@@ -1,4 +1,4 @@
-import { toLocalInputValue, type DateChoice } from './dateTime'
+import type { DateChoice } from './dateTime'
 import { ptBR } from './i18n/pt-BR'
 
 // The date link of the New site panel and the site panel's form (one component, so the two
@@ -14,7 +14,7 @@ interface DateTimeFieldProps {
 function DateTimeField({ value, onChange }: DateTimeFieldProps) {
   if (!value.open) {
     return (
-      <button type="button" className="link-button" onClick={() => onChange({ open: true, max: toLocalInputValue(new Date()), value: '' })}>
+      <button type="button" className="link-button" onClick={() => onChange({ open: true, value: '' })}>
         {ptBR.sites.changeDate}
       </button>
     )
@@ -23,11 +23,12 @@ function DateTimeField({ value, onChange }: DateTimeFieldProps) {
     <>
       <label>
         {ptBR.sites.dateLabel}
-        {/* max = now when it was opened: occurredAt may not be in the future (ADR 0005, rule 2).
-            The iOS picker ignores it; the command checks the date again before queueing. */}
+        {/* No max: the date window (2000 to now, ADR 0005 rule 2) is checked by the command (L8),
+            with "now" at save time and the app's own text. A max here would make the browser
+            block the submit with its own message, and would be frozen at the time the field
+            opened, refusing a valid time chosen minutes later. */}
         <input
           type="datetime-local"
-          max={value.max}
           value={value.value}
           onChange={(event) => onChange({ ...value, value: event.target.value })}
         />

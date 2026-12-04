@@ -77,13 +77,13 @@ describe('Salvar', () => {
     await waitFor(() => expect(t.onSaved).toHaveBeenCalledOnce())
   })
 
-  test('the date link opened and filled gives the converted instant; max is set', () => {
+  test('the date link opened and filled gives the converted instant; the input has no max (EE2)', () => {
     const t = setup()
 
     fireEvent.click(screen.getByRole('button', { name: ptBR.sites.changeDate }))
     const input = screen.getByLabelText<HTMLInputElement>(ptBR.sites.dateLabel)
     expect(input.value).toBe('')
-    expect(input.max).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+    expect(input.hasAttribute('max')).toBe(false)
     fireEvent.change(input, { target: { value: '2026-01-10T08:15' } })
     fireEvent.click(t.save())
 
@@ -158,6 +158,19 @@ describe('Salvar', () => {
     expect(t.onSaved).not.toHaveBeenCalled()
     expect(t.name().value).toBe('Ipê')
     await waitFor(() => expect(t.save().disabled).toBe(false))
+  })
+
+  test("(EE2) a future date is not blocked by the input: createBaitSite gets it, and 'dateOutOfRange' shows the app's text", async () => {
+    const t = setup()
+    t.createBaitSite.mockResolvedValue('dateOutOfRange')
+
+    fireEvent.click(screen.getByRole('button', { name: ptBR.sites.changeDate }))
+    fireEvent.change(screen.getByLabelText(ptBR.sites.dateLabel), { target: { value: '2999-01-10T08:15' } })
+    fireEvent.click(t.save())
+
+    expect(t.createBaitSite.mock.calls[0]?.[0].occurredAt).toBe(toHistoryInstant(new Date(2999, 0, 10, 8, 15).toISOString()))
+    expect((await screen.findByRole('alert')).textContent).toBe(ptBR.sites.dateOutOfRange)
+    expect(t.onSaved).not.toHaveBeenCalled()
   })
 
   test('no map point (no map yet): the alert, and nothing queued', () => {

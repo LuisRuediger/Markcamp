@@ -11,7 +11,7 @@ function pad(value: number): string {
 // A date alone ("2026-11-12") would be read as UTC midnight by Date, so it is refused.
 const LOCAL_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/
 
-/** `YYYY-MM-DDTHH:mm` in local time: the value (and max) of a datetime-local input. */
+/** `YYYY-MM-DDTHH:mm` in local time: the value of a datetime-local input. */
 export function toLocalInputValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
@@ -26,7 +26,7 @@ export function fromLocalInputValue(value: string): HistoryInstant | null {
 }
 
 /** The date link of a form: closed (now, at save time) or open with what was typed. */
-export type DateChoice = { readonly open: false } | { readonly open: true; readonly max: string; readonly value: string }
+export type DateChoice = { readonly open: false } | { readonly open: true; readonly value: string }
 
 /** What a command gets: null (now) when closed, or open but empty or not a valid value. */
 export function chosenInstant(choice: DateChoice): HistoryInstant | null {

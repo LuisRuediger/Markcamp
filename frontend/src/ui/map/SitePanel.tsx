@@ -166,12 +166,14 @@ function SitePanel({
   // A change of mode moves the focus to what the change asked for, once the new content is in
   // the page. Not on mount: the effect above has the focus then. Both are set only by change(),
   // and every change changes the mode, so this runs once per change.
+  // preventScroll: the new content is still sliding in from the side, and Safari would scroll
+  // the card sideways to show the focused element (EE1). Nothing here needs the scroll.
   useEffect(() => {
     if (focusTarget === null) return
-    if (focusTarget === 'title') titleRef.current?.focus()
-    else if (focusTarget === 'historyButton') historyButtonRef.current?.focus()
+    if (focusTarget === 'title') titleRef.current?.focus({ preventScroll: true })
+    else if (focusTarget === 'historyButton') historyButtonRef.current?.focus({ preventScroll: true })
     // The button that opened the form, if the types still offer it; else the title.
-    else (typeButtonRefs.current.get(focusTarget) ?? titleRef.current)?.focus()
+    else (typeButtonRefs.current.get(focusTarget) ?? titleRef.current)?.focus({ preventScroll: true })
   }, [mode, focusTarget])
 
   /** Every change of mode: the slide mark, the mode and where the focus goes next, together. */

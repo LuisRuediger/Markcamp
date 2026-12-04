@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
-import { describe, expect, test, vi } from 'vitest'
+import { describe, expect, test, vi, type MockInstance } from 'vitest'
 import type { RecordableType } from '../../core/baitSiteRules'
 import type { BaitSiteEventType } from '../../core/baitSiteStateMachine'
 import { createFakeLocalStore } from '../../core/fakeLocalStore'
@@ -1227,14 +1227,29 @@ describe('the record form (slice F5-2b; the cases of the deleted Record screen, 
   })
 
   describe('Salvar', () => {
-    test('the date link opened and filled gives the converted instant', async () => {
+    test('the date link opened and filled gives the converted instant; the input has no max (EE2)', async () => {
       const t = await inForm('INSPECTED')
 
       fireEvent.click(within(t.form()).getByRole('button', { name: ptBR.sites.changeDate }))
-      fireEvent.change(within(t.form()).getByLabelText(ptBR.sites.dateLabel), { target: { value: '2026-11-05T08:15' } })
+      const input = within(t.form()).getByLabelText<HTMLInputElement>(ptBR.sites.dateLabel)
+      expect(input.hasAttribute('max')).toBe(false)
+      fireEvent.change(input, { target: { value: '2026-11-05T08:15' } })
       fireEvent.click(t.save())
 
       expect(t.recordEvent.mock.calls[0]?.[2].occurredAt).toBe(toHistoryInstant(new Date(2026, 10, 5, 8, 15).toISOString()))
+    })
+
+    test("(EE2) a future date is not blocked by the input: recordEvent gets it, and 'dateOutOfRange' shows the app's text", async () => {
+      const t = await inForm('INSPECTED')
+      t.recordEvent.mockImplementation(async () => 'dateOutOfRange')
+
+      fireEvent.click(within(t.form()).getByRole('button', { name: ptBR.sites.changeDate }))
+      fireEvent.change(within(t.form()).getByLabelText(ptBR.sites.dateLabel), { target: { value: '2999-01-10T08:15' } })
+      fireEvent.click(t.save())
+
+      expect(t.recordEvent.mock.calls[0]?.[2].occurredAt).toBe(toHistoryInstant(new Date(2999, 0, 10, 8, 15).toISOString()))
+      expect((await within(t.form()).findByRole('alert')).textContent).toBe(ptBR.sites.dateOutOfRange)
+      expect(t.onRecordingChange.mock.calls).toEqual([[true]])
     })
 
     test.each<[string, () => Promise<RecordOutcome | DateOutcome>, string]>([
@@ -1440,6 +1455,62 @@ describe('the record form (slice F5-2b; the cases of the deleted Record screen, 
       expect(box?.parentElement).toBe(panel())
       expect(box?.contains(within(panel()).getByRole('list'))).toBe(true)
       expect(panel().querySelectorAll('ul')).toHaveLength(1)
+    })
+  })
+
+  describe('EE1: the focus after a change of mode asks for no scroll (f3)', () => {
+    // The new content slides in from the side; a focus that scrolls would move the card
+    // sideways (Safari) and snap it back at the end. The spy is set after the mount, whose focus
+    // on the title is not part of a slide.
+
+    /** The options of each focus() call made on this element since the spy was set or cleared. */
+    function focusCalls(focus: MockInstance<HTMLElement['focus']>, element: HTMLElement) {
+      return focus.mock.calls.filter((_call, index) => focus.mock.contexts[index] === element)
+    }
+
+    test('the title: compact → form and compact → history', async () => {
+      await setup((store) => confirmedSite(store, ARMED, SPECIES))
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      try {
+        fireEvent.click(typeButton('INSPECTED'))
+        const heading = within(formPanel('INSPECTED')).getByRole('heading', { level: 2, name: 'Registrar inspeção' })
+        expect(document.activeElement).toBe(heading)
+        expect(focusCalls(focus, heading)).toEqual([[{ preventScroll: true }]])
+
+        fireEvent.click(within(formPanel('INSPECTED')).getByRole('button', { name: ptBR.projects.cancel }))
+        focus.mockClear()
+        openHistory()
+        expect(document.activeElement).toBe(title())
+        expect(focusCalls(focus, title())).toEqual([[{ preventScroll: true }]])
+      } finally {
+        focus.mockRestore()
+      }
+    })
+
+    test('the type button: form → compact by the X', async () => {
+      const t = await inForm('INSPECTED')
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      try {
+        fireEvent.click(t.close())
+
+        expect(document.activeElement).toBe(typeButton('INSPECTED'))
+        expect(focusCalls(focus, typeButton('INSPECTED'))).toEqual([[{ preventScroll: true }]])
+      } finally {
+        focus.mockRestore()
+      }
+    })
+
+    test('the history button: history → compact', async () => {
+      await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      try {
+        fireEvent.click(within(panel()).getByRole('button', { name: ptBR.map.closeHistory }))
+
+        expect(document.activeElement).toBe(historyButton())
+        expect(focusCalls(focus, historyButton())).toEqual([[{ preventScroll: true }]])
+      } finally {
+        focus.mockRestore()
+      }
     })
   })
 })
