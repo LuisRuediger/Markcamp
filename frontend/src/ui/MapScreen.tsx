@@ -27,6 +27,7 @@ import SitePanel from './map/SitePanel'
 import StackPanel from './map/StackPanel'
 import { useCompass, type CompassNotice } from './map/useCompass'
 import { usePosition } from './map/usePosition'
+import ProjectHeader from './ProjectHeader'
 
 // The map of one project, the app's main screen (decision M1-c of slice F4-1). Reads the
 // project's merged view, like the Lista. Its writes, still the only writes ui has besides
@@ -139,20 +140,6 @@ export interface MapScreenProps {
   commands: Pick<LocalCommands, 'createBaitSite' | 'recordEvent' | 'voidEvent'>
   /** A site's rejection, fixed from the site panel. */
   local: Pick<LocalSession, 'retry' | 'discard'>
-}
-
-/** The design's logo: a honey hexagon with a location pin. Decorative: "MarkCamp" is next to it. */
-function Logo() {
-  return (
-    <svg className="map-header__logo" viewBox="0 0 36 36" width="38" height="38" aria-hidden="true">
-      <polygon points="18,1 32.7,9.5 32.7,26.5 18,35 3.3,26.5 3.3,9.5" fill="var(--color-honey)" />
-      <path
-        d="M18 8.5a6.5 6.5 0 0 0-6.5 6.5c0 4.8 6.5 11.5 6.5 11.5s6.5-6.7 6.5-11.5A6.5 6.5 0 0 0 18 8.5z"
-        fill="var(--color-text)"
-      />
-      <circle cx="18" cy="15" r="2.4" fill="var(--color-honey)" />
-    </svg>
-  )
 }
 
 /** The New site mode's icon in the header card. Decorative: the hint is next to it. */
@@ -627,7 +614,10 @@ function ProjectMap({
           <AimCrosshair />
         </div>
       )}
-      <header ref={headerRef} className={aiming ? 'map-header map-header--aiming' : 'map-header'}>
+      {/* The Lista's header card too (ProjectHeader, decision II1 of slice F5-3b), its h1 the
+          project line; the element stays here, measured for the crosshair and the history's top.
+          In the New site mode: the hint, and no h1. */}
+      <header ref={headerRef} className={aiming ? 'app-header map-header map-header--aiming' : 'app-header map-header'}>
         {aiming ? (
           <>
             <AimIcon />
@@ -636,15 +626,7 @@ function ProjectMap({
             </p>
           </>
         ) : (
-          <>
-            <Logo />
-            <div className="map-header__text">
-              <h1 className="map-header__title">{ptBR.appTitle}</h1>
-              <p className="map-header__project">
-                {project.name} · {ptBR.map.siteCount(baitSites.length)}
-              </p>
-            </div>
-          </>
+          <ProjectHeader projectName={project.name} siteCount={baitSites.length} />
         )}
       </header>
       <CompassButton

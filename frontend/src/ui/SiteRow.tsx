@@ -1,5 +1,5 @@
 import type { BaitSiteView } from '../core/localMerge'
-import { Chevron } from './map/StackPanel'
+import { Chevron } from './icons'
 import { siteSummary } from './siteText'
 import StatusMark from './StatusMark'
 

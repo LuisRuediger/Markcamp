@@ -1,20 +1,32 @@
-import { useSyncExternalStore } from 'react'
-import type { ProjectView } from '../core/localMerge'
+import { useRef, useState, useSyncExternalStore } from 'react'
+import type { BaitSiteView, ProjectListEntry, ProjectView } from '../core/localMerge'
 import type { LocalSession } from '../core/localSession'
-import type { Observable } from '../core/localStore'
+import type { LocalSpecies, Observable } from '../core/localStore'
+import { projectStats, type ProjectStats } from '../core/projectStats'
 import { ptBR } from './i18n/pt-BR'
+import { CloseIcon, FunnelIcon } from './icons'
+import ProjectHeader from './ProjectHeader'
 import RejectionActions from './RejectionActions'
 import SiteRow from './SiteRow'
 import { rejectionText } from './siteText'
+import { speciesTally } from './speciesTally'
+import StatusFilterPanel, { type StatusFilter } from './StatusFilterPanel'
+import { STATUS_MARK_MODIFIER } from './statusMarkModifier'
 
-// One project's bait sites (decision K3 of slice F3-2), the "Lista" of the bottom bar. Reads
-// only the project's merged view; its only writes are local.retry and local.discard. No sync
-// bar: syncing is automatic, and what is still waiting to be sent shows only in Ajustes
+// One project's bait sites (decision K3 of slice F3-2), the "Lista" of the bottom bar, and the
+// screen to post on Instagram (slice F5-3b; the map is never posted: it shows where each bait
+// is). Reads only the project's merged view; its only writes are local.retry and local.discard.
+// No sync bar: syncing is automatic, and what is still waiting to be sent shows only in Ajustes
 // (decision AA11 of slice F5-2a). No "Voltar" and no "Novo ponto": the bottom bar has Projetos
 // and the + (decision R7 of slice F4-1). Tapping a site opens the map with its panel open
 // (decision AA5 of slice F5-2a). A row is the stack panel's row (SiteRow, decision HH1 of slice
 // F5-3a); a site's rejection is the site panel's box under it, without the panel's hint, which
-// speaks of recording (HH3). The top of the page is provisional: slice F5-3b gives it a header.
+// speaks of recording (HH3).
+//
+// The top stays fixed while the list scrolls under it (II10): the map's header card (II1), the
+// filter button where the map has the compass (II11), and the project's numbers, always of every
+// site, whatever the filter (II9). The filter lives only here, in memory: it is back to "Todas"
+// whenever the Lista is opened again (II6).
 
 interface ProjectScreenProps {
   /** From the local session's per-project cache: the same object while the session lasts. */
@@ -24,57 +36,172 @@ interface ProjectScreenProps {
   onOpenSite: (baitSiteId: string) => void
 }
 
+/** The project's numbers card: in the field, captures so far, captures by species. */
+function StatsCard({ stats, species }: { stats: ProjectStats; species: readonly LocalSpecies[] }) {
+  const tally = speciesTally(stats.capturesBySpecies, species)
+  const parts = tally.named.map(({ commonName, count }) => `${commonName} ${count}`)
+  return (
+    <section className="card project-stats" aria-label={ptBR.sites.statsLabel}>
+      <dl className="project-stats__numbers">
+        <div className="project-stats__number">
+          <dt>{ptBR.sites.installed(stats.installed)}</dt>
+          <dd>{stats.installed}</dd>
+        </div>
+        <div className="project-stats__number">
+          <dt>{ptBR.sites.captures(stats.captures)}</dt>
+          <dd>{stats.captures}</dd>
+        </div>
+      </dl>
+      {(parts.length > 0 || tally.withoutSpecies > 0) && (
+        <p className="project-stats__species">
+          {parts.join(' · ')}
+          {parts.length > 0 && tally.withoutSpecies > 0 && ' · '}
+          {tally.withoutSpecies > 0 && <span className="project-stats__no-species">{ptBR.sites.withoutSpecies(tally.withoutSpecies)}</span>}
+        </p>
+      )}
+    </section>
+  )
+}
+
+function isShown(site: BaitSiteView, filter: StatusFilter): boolean {
+  // An invalid history has no status: only "Todas" shows it (II6).
+  return filter === 'ALL' || (site.replay.valid && site.replay.status === filter)
+}
+
+interface ProjectListProps {
+  project: ProjectListEntry
+  baitSites: readonly BaitSiteView[]
+  species: readonly LocalSpecies[]
+  local: Pick<LocalSession, 'retry' | 'discard'>
+  onOpenSite: (baitSiteId: string) => void
+}
+
+function ProjectList({ project, baitSites, species, local, onOpenSite }: ProjectListProps) {
+  const [filter, setFilter] = useState<StatusFilter>('ALL')
+  const [filterOpen, setFilterOpen] = useState(false)
+  const filterButton = useRef<HTMLButtonElement>(null)
+
+  // Always every site of the project, never the filtered ones (II9).
+  const stats = projectStats(baitSites)
+  // In the view's order (id = creation order): filtered, never sorted here.
+  const shown = baitSites.filter((site) => isShown(site, filter))
+
+  // Every way out of the panel gives the focus back to the button that opened it.
+  function closeFilter() {
+    setFilterOpen(false)
+    filterButton.current?.focus({ preventScroll: true })
+  }
+
+  function chooseFilter(next: StatusFilter) {
+    setFilter(next)
+    closeFilter()
+  }
+
+  // The line and its button go away with the filter: the focus goes to the filter button.
+  function clearFilter() {
+    setFilter('ALL')
+    filterButton.current?.focus({ preventScroll: true })
+  }
+
+  function renderList() {
+    if (baitSites.length === 0) return <p>{ptBR.sites.empty}</p>
+    // The chosen status has no site left (a sync changed them): the filter stays, said so.
+    if (shown.length === 0) return <p>{ptBR.sites.filterEmpty}</p>
+    return (
+      <ul className="card site-list">
+        {shown.map((site) => (
+          // The rejection box is a sibling of the row's button, not inside it.
+          <li key={site.id}>
+            <SiteRow site={site} onOpen={() => onOpenSite(site.id)} />
+            {site.rejection !== null && (
+              <div className="alert-box alert-box--actions site-list__rejection">
+                <RejectionActions key={site.rejection.seq} text={rejectionText(site.rejection)} seq={site.rejection.seq} local={local} />
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    )
+  }
+
+  return (
+    <>
+      <div className="project-top">
+        <div className="project-top__row">
+          <header className="app-header project-top__header">
+            <ProjectHeader projectName={project.name} siteCount={baitSites.length} />
+          </header>
+          {/* Always there, with no site too: its panel then has only "Todas 0". */}
+          <button
+            ref={filterButton}
+            type="button"
+            className={filter === 'ALL' ? 'filter-button' : 'filter-button filter-button--active'}
+            aria-label={filter === 'ALL' ? ptBR.sites.filter : ptBR.sites.filterActive(ptBR.sites.statusPlural[filter])}
+            aria-haspopup="dialog"
+            aria-expanded={filterOpen}
+            onClick={() => setFilterOpen(true)}
+          >
+            <FunnelIcon />
+            {filter !== 'ALL' && <span className={`filter-button__dot ${STATUS_MARK_MODIFIER[filter]}`} aria-hidden="true" />}
+          </button>
+        </div>
+        <StatsCard stats={stats} species={species} />
+      </div>
+      {/* Everything of a rejected project is blocked behind it (decision E2 of slice F2c), so
+          the bar's + is disabled; this says why, before the list, so it is on the screen however
+          many sites there are (HH4). */}
+      {project.rejection !== null && (
+        <div className="alert-box project-rejected">
+          <p>{ptBR.sites.projectRejected}</p>
+        </div>
+      )}
+      {filter !== 'ALL' && (
+        <div className="list-filter">
+          <h2 className="list-filter__title">
+            <span className={`status-mark ${STATUS_MARK_MODIFIER[filter]}`} aria-hidden="true" />
+            {ptBR.sites.statusPlural[filter]} · {shown.length}
+          </h2>
+          <button type="button" className="list-filter__clear" aria-label={ptBR.sites.clearFilterLabel} onClick={clearFilter}>
+            <CloseIcon />
+            {ptBR.sites.clearFilter}
+          </button>
+        </div>
+      )}
+      {renderList()}
+      {filterOpen && (
+        <StatusFilterPanel total={baitSites.length} byStatus={stats.byStatus} selected={filter} onChoose={chooseFilter} onClose={closeFilter} />
+      )}
+    </>
+  )
+}
+
 function ProjectScreen({ view, local, onOpenSite }: ProjectScreenProps) {
   const snapshot = useSyncExternalStore(view.subscribe, view.getSnapshot)
 
-  function renderBody() {
-    switch (snapshot.status) {
-      case 'loading':
-        return <p>{ptBR.sites.loading}</p>
-      case 'ready': {
-        const { project, baitSites } = snapshot.value
-        if (project === null) return <h1 className="page__title">{ptBR.sites.projectNotFound}</h1>
+  switch (snapshot.status) {
+    case 'loading':
+      return (
+        <main className="page">
+          <p>{ptBR.sites.loading}</p>
+        </main>
+      )
+    case 'ready': {
+      const { project, baitSites, species } = snapshot.value
+      if (project === null) {
         return (
-          <>
-            <h1 className="page__title">{project.name}</h1>
-            {/* Everything of a rejected project is blocked behind it (decision E2 of slice F2c),
-                so the bar's + is disabled; this says why, before the list, so it is on the
-                screen however many sites there are (HH4). */}
-            {project.rejection !== null && (
-              <div className="alert-box project-rejected">
-                <p>{ptBR.sites.projectRejected}</p>
-              </div>
-            )}
-            {baitSites.length === 0 ? (
-              <p>{ptBR.sites.empty}</p>
-            ) : (
-              // In the view's order (id = creation order): never sorted here.
-              <ul className="card site-list">
-                {baitSites.map((site) => (
-                  // The rejection box is a sibling of the row's button, not inside it.
-                  <li key={site.id}>
-                    <SiteRow site={site} onOpen={() => onOpenSite(site.id)} />
-                    {site.rejection !== null && (
-                      <div className="alert-box alert-box--actions site-list__rejection">
-                        <RejectionActions
-                          key={site.rejection.seq}
-                          text={rejectionText(site.rejection)}
-                          seq={site.rejection.seq}
-                          local={local}
-                        />
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
+          <main className="page">
+            <h1 className="page__title">{ptBR.sites.projectNotFound}</h1>
+          </main>
         )
       }
+      return (
+        <main className="page page--fixed-top">
+          {/* Keyed by the project: another project starts at "Todas". */}
+          <ProjectList key={project.id} project={project} baitSites={baitSites} species={species} local={local} onOpenSite={onOpenSite} />
+        </main>
+      )
     }
   }
-
-  return <main className="page">{renderBody()}</main>
 }
 
 export default ProjectScreen

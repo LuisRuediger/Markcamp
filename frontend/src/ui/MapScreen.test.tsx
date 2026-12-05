@@ -202,12 +202,14 @@ async function setup(
   }
 }
 
-test('loading first, then the header: MarkCamp, the project name and its number of sites', async () => {
+// The h1 is the project line; "MarkCamp" is the brand's text (decision II1 of slice F5-3b).
+test('(j10) loading first, then the header: MarkCamp, and the project name and its number of sites as the h1', async () => {
   await setup((store) => project(store, [site('s-1', 'Isca 1'), site('s-2', 'Isca 2')]))
 
   expect(screen.getByText(ptBR.sites.loading)).toBeTruthy()
-  expect(await screen.findByText('Apiário da Serra · 2 iscas')).toBeTruthy()
-  expect(screen.getByRole('heading', { name: 'MarkCamp' })).toBeTruthy()
+  expect(await screen.findByRole('heading', { level: 1, name: 'Apiário da Serra · 2 iscas' })).toBeTruthy()
+  expect(screen.getByText(ptBR.appTitle).tagName).toBe('P')
+  expect(screen.queryByRole('heading', { name: ptBR.appTitle })).toBeNull()
   expect(screen.queryByText(ptBR.map.empty)).toBeNull()
 })
 
@@ -1668,7 +1670,8 @@ describe('New site with the crosshair (slice F5-1)', () => {
     // The title, not the name: on the iPhone the keyboard opens only when the user taps it.
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: ptBR.sites.newSite }))
     expect(screen.getByText(ptBR.map.aimHint).getAttribute('role')).toBe('status')
-    expect(screen.queryByRole('heading', { name: 'MarkCamp' })).toBeNull()
+    // The hint instead of the project line: no h1 in the mode (j10).
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
     expect(crosshair()?.style.left).toBe(`${X}px`)
     expect(crosshair()?.style.top).toBe(`${Y}px`)
     expect(crosshair()?.getAttribute('aria-hidden')).toBe('true')
@@ -1683,7 +1686,7 @@ describe('New site with the crosshair (slice F5-1)', () => {
     expect(screen.queryByText(ptBR.map.empty)).toBeNull()
   })
 
-  test('itemsInteractive false while open, true after the X; the header card back to MarkCamp', async () => {
+  test('(j10) itemsInteractive false while open, true after the X; the header card back with the project line as the h1', async () => {
     const { openNewSite, onNewSiteClose } = await shown()
     expect(lastProps()?.itemsInteractive).toBe(true)
     expect(crosshair()).toBeNull()
@@ -1691,6 +1694,7 @@ describe('New site with the crosshair (slice F5-1)', () => {
     openNewSite('Isca 4')
     expect(lastProps()?.itemsInteractive).toBe(false)
     expect(crosshair()).not.toBeNull()
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
 
     tap(screen.getByRole('button', { name: ptBR.map.panelClose }))
 
@@ -1698,7 +1702,7 @@ describe('New site with the crosshair (slice F5-1)', () => {
     expect(newSitePanel()).toBeNull()
     expect(crosshair()).toBeNull()
     expect(lastProps()?.itemsInteractive).toBe(true)
-    expect(screen.getByRole('heading', { name: 'MarkCamp' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'Apiário da Serra · 3 iscas' })).toBeTruthy()
     expect(screen.queryByText(ptBR.map.aimHint)).toBeNull()
   })
 

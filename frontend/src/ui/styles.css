@@ -256,13 +256,10 @@ main.map-screen {
   background: var(--color-bg);
 }
 
-.map-header {
-  position: absolute;
-  top: calc(12px + env(safe-area-inset-top));
-  left: 12px;
-  /* 76 px free on the right: the compass and the layers button (slices F4-4 and F4-5). */
-  right: 76px;
-  z-index: 1;
+/* The header card, the map's and the Lista's (ProjectHeader, decision II1 of slice F5-3b): the
+   logo, "MarkCamp" and the project line, whose h1 it is. Only the box here; where it sits is
+   each screen's (.map-header, .project-top__row). */
+.app-header {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -272,28 +269,42 @@ main.map-screen {
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
 }
 
-.map-header__logo {
+.app-header__logo {
   flex: none;
 }
 
-.map-header__text {
+.app-header__text {
   min-width: 0;
 }
 
-.map-header__title {
+/* "MarkCamp": the brand's text, not a heading, with the look the h1 had. */
+.app-header__brand {
   margin: 0;
   font-size: 19px;
   font-weight: 700;
   line-height: 1.2;
 }
 
-.map-header__project {
+/* The project line: the h1, with the look of a secondary line. */
+.app-header__project {
   margin: 0;
   font-size: 13px;
+  font-weight: 400;
   color: var(--color-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The header card on the map: floating over it at the top left. MapScreen measures this box
+   (the crosshair, the history's top). */
+.map-header {
+  position: absolute;
+  top: calc(12px + env(safe-area-inset-top));
+  left: 12px;
+  /* 76 px free on the right: the compass and the layers button (slices F4-4 and F4-5). */
+  right: 76px;
+  z-index: 1;
 }
 
 /* The header card in the New site mode (slice F5-1): the same box, with the crosshair icon and
@@ -1812,10 +1823,282 @@ main.page {
   margin: 0 14px 14px 48px;
 }
 
-/* The Lista (slice F5-3a): Projetos' page. Its top is provisional: slice F5-3b replaces it
-   with a header. A rejected project's notice comes under the title, before the list (HH4). */
+/* The Lista (slices F5-3a and F5-3b), the screen to post. Its top is fixed while the list
+   scrolls under it (II10): position sticky in the document's own scroll, not an inner scroll
+   box, so the iPhone's tap on the status bar still goes to the top. The page's top padding moves
+   into the fixed block, so nothing scrolls above it. No shadow under it once scrolled: that
+   needs a scroll listener. The map's 12 px gutters on both sides, and no 24rem column: the
+   header card and the filter button sit exactly where the map's card and compass do, so nothing
+   moves between Mapa and Lista, and everything under them lines up with the card's left and the
+   button's right. Only the bottom padding stays .page's. */
+main.page--fixed-top {
+  padding-top: 0;
+  padding-right: 12px;
+  padding-left: 12px;
+}
+
+.project-top {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  /* The map's card and compass top (.map-header, .map-compass). */
+  padding: calc(12px + env(safe-area-inset-top)) 0 12px;
+  background: var(--color-bg);
+}
+
+/* The header card and the filter button, top-aligned, 12 px apart: the map's card and compass. */
+.project-top__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.project-top__header {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The filter button (II11): the compass's box, in the same place. */
+.filter-button {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: 0 4px 14px rgba(22, 32, 26, 0.18);
+  cursor: pointer;
+}
+
+/* A filter on (II12): the compass's on look, and a dot in the status's colour. */
+.filter-button--active {
+  background: var(--color-text);
+  color: #fff;
+}
+
+/* The status mark's colours (STATUS_MARK_MODIFIER), its border replaced by a white one: Armada
+   is a white dot, Vazia a white ring. Two classes, so it outranks the modifier's border. */
+.filter-button > .filter-button__dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border: 2.5px solid #fff;
+  border-radius: 50%;
+}
+
+/* The project's numbers (II2 to II5): two columns, a line between them, the species under. */
+.project-stats {
+  padding: 14px 16px;
+}
+
+.project-stats__numbers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 0;
+}
+
+/* The label is the dt, so it comes first in the page; drawn under the number. */
+.project-stats__number {
+  display: flex;
+  flex-direction: column-reverse;
+  min-width: 0;
+}
+
+.project-stats__number + .project-stats__number {
+  padding-left: 16px;
+  border-left: 1px solid var(--color-divider);
+}
+
+.project-stats__number dd {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-stats__number dt {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+}
+
+.project-stats__species {
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-divider);
+  font-size: 14px;
+}
+
+.project-stats__no-species {
+  color: var(--color-text-secondary);
+}
+
+/* A rejected project's notice: under the fixed top, before the list (HH4). */
 .project-rejected {
   margin-bottom: 16px;
+}
+
+/* The active filter's line (II12), 8 px above the list. */
+.list-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.list-filter__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.list-filter__title .status-mark {
+  width: 12px;
+  height: 12px;
+  margin-right: 0;
+}
+
+.list-filter__clear {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* CloseIcon at 16 px. */
+.list-filter__clear svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* The filter's panel (II11): from the bottom, over the bar (.bottom-nav has z-index 10), on a
+   dim backdrop that covers the whole screen. */
+.filter-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  background: rgba(22, 32, 26, 0.38);
+}
+
+.filter-panel {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 21;
+  padding: 8px 0 calc(16px + env(safe-area-inset-bottom));
+  border-radius: 24px 24px 0 0;
+  background: var(--color-surface);
+  box-shadow: 0 -6px 24px rgba(22, 32, 26, 0.22);
+}
+
+.filter-panel__handle {
+  width: 36px;
+  height: 5px;
+  margin: 0 auto 6px;
+  border-radius: 3px;
+  /* The mockup's grey; no token has this value. */
+  background: #D5DBD0;
+}
+
+.filter-panel__header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 8px 20px;
+}
+
+.filter-panel__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+/* It takes the focus on open only so a screen reader reads it: no ring on a heading. */
+.filter-panel__title:focus {
+  outline: none;
+}
+
+.filter-panel__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.filter-panel__list > li + li {
+  border-top: 1px solid var(--color-divider);
+}
+
+.filter-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 0 20px;
+  border: none;
+  background: none;
+  color: var(--color-text);
+  font-size: 16px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.filter-option[aria-pressed='true'] {
+  font-weight: 700;
+}
+
+.filter-option .status-mark,
+.filter-option__all {
+  flex: none;
+  margin-right: 0;
+}
+
+.filter-option__name {
+  flex: 1;
+  min-width: 0;
+}
+
+.filter-option__count {
+  font-weight: 400;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.filter-option__check {
+  flex: none;
+  display: flex;
+  width: 22px;
+  height: 22px;
 }
 
 /* The list is the card, one SiteRow per site. */

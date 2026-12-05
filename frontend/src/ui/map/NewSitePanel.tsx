@@ -4,7 +4,7 @@ import type { SubmitOutcome } from '../../core/localSession'
 import { chosenInstant, type DateChoice } from '../dateTime'
 import DateTimeField from '../DateTimeField'
 import { ptBR } from '../i18n/pt-BR'
-import { CloseIcon } from './StackPanel'
+import { CloseIcon } from '../icons'
 
 // New site over the map (decision C3-b of slice F5-1): the card under the crosshair, with the
 // name, the date link and "Salvar". The point saved is the one under the crosshair, placed by

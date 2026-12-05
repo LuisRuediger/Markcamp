@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createFakeLocalStore } from '../core/fakeLocalStore'
 import { toHistoryInstant, type HistoryInstant } from '../core/historyOrder'
@@ -15,6 +15,32 @@ import { createFakeStore } from './fakeSessionStore'
 import { ptBR } from './i18n/pt-BR'
 
 const SIGNED_IN: SessionSnapshot = { status: 'signedIn', email: 'a@b.c', backend: 'ok' }
+
+// The map and the Lista have the same header card, its h1 the project line (decision II1 of
+// slice F5-3b): what tells them apart is the map's compass and the Lista's numbers.
+
+/** The map's h1 with this project line, or null when the map of that project is not shown. */
+function mapLine(line: string): HTMLElement | null {
+  if (screen.queryByRole('button', { name: ptBR.map.compass }) === null) return null
+  return screen.queryByRole('heading', { level: 1, name: line })
+}
+
+/** The Lista's h1 with this project line, or null when the Lista of that project is not shown. */
+function listLine(line: string): HTMLElement | null {
+  if (screen.queryByRole('region', { name: ptBR.sites.statsLabel }) === null) return null
+  return screen.queryByRole('heading', { level: 1, name: line })
+}
+
+function awaited(find: (line: string) => HTMLElement | null, line: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const found = find(line)
+    if (found === null) throw new Error(`not shown: ${line}`)
+    return found
+  })
+}
+
+const findMap = (line: string) => awaited(mapLine, line)
+const findList = (line: string) => awaited(listLine, line)
 
 function renderApp(
   session: SessionSnapshot,
@@ -200,10 +226,10 @@ describe('navigation', () => {
   const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
   const back = () => click(ptBR.nav.back)
   const projectsHeading = () => screen.queryByRole('heading', { name: ptBR.projects.title })
-  /** The map's header line: only on the Map screen. */
-  const mapShown = () => screen.queryByText('Apiário · 2 iscas') !== null
-  /** The List's title: the Map's h1 is "MarkCamp". */
-  const listHeading = () => screen.queryByRole('heading', { name: 'Apiário' })
+  /** The map of Apiário. */
+  const mapShown = () => mapLine('Apiário · 2 iscas') !== null
+  /** The Lista of Apiário: its h1, the map's too, and its numbers. */
+  const listHeading = () => listLine('Apiário · 2 iscas')
   /** The New site panel over the map (slice F5-1): its title. */
   const newSiteHeading = () => screen.queryByRole('heading', { name: ptBR.sites.newSite })
   const nameInput = () => screen.getByLabelText<HTMLInputElement>(ptBR.sites.nameLabel)
@@ -236,7 +262,7 @@ describe('navigation', () => {
 
   async function openProject() {
     click('Apiário')
-    await screen.findByText('Apiário · 2 iscas')
+    await findMap('Apiário · 2 iscas')
   }
 
   /** The map of Apiário, then the panel of Isca 1. */
@@ -282,7 +308,7 @@ describe('navigation', () => {
     expect(mapShown()).toBe(false)
 
     click(ptBR.nav.map)
-    expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+    expect(await findMap('Apiário · 2 iscas')).toBeTruthy()
   })
 
   test('a marker opens the site panel; "Ver histórico completo" stays on the map, no new screen, the bar still there (slice F5-2a)', async () => {
@@ -308,7 +334,7 @@ describe('navigation', () => {
 
     click('Isca 1 Armada · desde 03/11')
 
-    expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+    expect(await findMap('Apiário · 2 iscas')).toBeTruthy()
     expect(listHeading()).toBeNull()
     expect(compactPanelShown()).toBe(true)
     expect(screen.getByRole('button', { name: ptBR.nav.map }).getAttribute('aria-current')).toBe('page')
@@ -388,7 +414,7 @@ describe('navigation', () => {
       expect(newSiteHeading()).toBeNull()
       click(ptBR.nav.map)
 
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(await findMap('Apiário · 2 iscas')).toBeTruthy()
       expect(newSiteHeading()).toBeNull()
       expect(aimHint()).toBeNull()
     })
@@ -412,12 +438,12 @@ describe('navigation', () => {
 
       click(ptBR.nav.projects)
       click('Outro')
-      await screen.findByText('Outro · 1 isca')
+      await findMap('Outro · 1 isca')
       expect(newSiteHeading()).toBeNull()
       click(ptBR.nav.projects)
       click('Apiário')
 
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(await findMap('Apiário · 2 iscas')).toBeTruthy()
       expect(newSiteHeading()).toBeNull()
     })
 
@@ -432,7 +458,7 @@ describe('navigation', () => {
       close()
 
       expect(newSiteHeading()).toBeNull()
-      expect(screen.getByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(mapLine('Apiário · 2 iscas')).toBeTruthy()
       // Closed for good: Mapa does not bring it back.
       click(ptBR.nav.map)
       expect(newSiteHeading()).toBeNull()
@@ -445,7 +471,7 @@ describe('navigation', () => {
 
       click(ptBR.sites.save)
 
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(await findMap('Apiário · 2 iscas')).toBeTruthy()
       expect(newSiteHeading()).toBeNull()
       expect(local.submit).toHaveBeenCalledOnce()
       expect(local.submit.mock.calls[0]?.[0]).toMatchObject({ kind: 'createBaitSite', name: 'Isca 3', locationAccuracyM: null })
@@ -492,7 +518,7 @@ describe('navigation', () => {
     expect(newProjectHeading()).toBeNull()
     // The current project is still the one opened before.
     click(ptBR.nav.map)
-    expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+    expect(await findMap('Apiário · 2 iscas')).toBeTruthy()
   })
 
   test("creating a project goes back to Projects, with the new project's row and no pending mark (AA11)", async () => {
@@ -537,7 +563,7 @@ describe('navigation', () => {
     expect(mapShown()).toBe(false)
 
     click(ptBR.nav.map)
-    expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+    expect(await findMap('Apiário · 2 iscas')).toBeTruthy()
     expect(settingsHeading()).toBeNull()
   })
 
@@ -589,19 +615,19 @@ describe('navigation', () => {
     // Through Projects and Mapa.
     click(ptBR.nav.projects)
     click(ptBR.nav.map)
-    await screen.findByText('Apiário · 2 iscas')
+    await findMap('Apiário · 2 iscas')
     expect(tileZoom()).toBe(18)
 
     // Another project starts from its own sites: one site, zoom 16.
     click(ptBR.nav.projects)
     click('Outro')
-    await screen.findByText('Outro · 1 isca')
+    await findMap('Outro · 1 isca')
     expect(tileZoom()).toBe(16)
 
     // Back to the first: the view saved for it is still there.
     click(ptBR.nav.projects)
     click('Apiário')
-    await screen.findByText('Apiário · 2 iscas')
+    await findMap('Apiário · 2 iscas')
     expect(tileZoom()).toBe(18)
   })
 
@@ -639,7 +665,7 @@ describe('navigation', () => {
       expect(mapShown()).toBe(false)
       click(ptBR.nav.map)
 
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(await findMap('Apiário · 2 iscas')).toBeTruthy()
       expect(sitePanel()).toBeNull()
     })
 
@@ -655,7 +681,7 @@ describe('navigation', () => {
         local.setSnapshot(nextSnapshot)
       })
 
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(await findMap('Apiário · 2 iscas')).toBeTruthy()
       expect(sitePanel()).toBeNull()
     })
   })
@@ -694,7 +720,7 @@ describe('navigation', () => {
         local.setSnapshot(nextSnapshot)
       })
 
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
       expect(pressed()).toBe('true')
       expect(heading.activeCount()).toBe(0)
     })
@@ -705,7 +731,7 @@ describe('navigation', () => {
       click('Apiário')
       // Inside the click, before anything awaited.
       expect(heading.enable).toHaveBeenCalledOnce()
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
       await answer(heading, 'granted')
 
       expect(pressed()).toBe('true')
@@ -723,13 +749,13 @@ describe('navigation', () => {
 
       click(ptBR.nav.map)
       expect(heading.enable).toHaveBeenCalledTimes(2)
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
       await answer(heading, 'granted')
 
       click(ptBR.nav.list)
       await screen.findByText('Isca 2')
       click(ptBR.nav.map)
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
       act(() => heading.emit(244))
       expect(heading.enable).toHaveBeenCalledTimes(2)
       expect(pressed()).toBe('true')
@@ -747,7 +773,7 @@ describe('navigation', () => {
       click(ptBR.nav.list)
       await screen.findByText('Isca 2')
       click(ptBR.nav.map)
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
       expect(pressed()).toBe('false')
       expect(heading.enable).toHaveBeenCalledOnce()
       expect(heading.watch).not.toHaveBeenCalled()
@@ -756,7 +782,7 @@ describe('navigation', () => {
     test('a session that opens straight on the map asks with no event fired (Z6 of slice F5-1b); granted: listening', async () => {
       const { heading } = renderReadyOver(await populatedStore(PROJECT_ID))
 
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
       expect(heading.enable).toHaveBeenCalledOnce()
       await answer(heading, 'granted')
 
@@ -767,7 +793,7 @@ describe('navigation', () => {
 
     test("opened straight on the map, then Lista: the bar's Mapa asks inside the click, once in total (the map's mount finds it in flight)", async () => {
       const { heading } = renderReadyOver(await populatedStore(PROJECT_ID))
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
       // Safari: not a gesture. Still unknown.
       await answer(heading, 'needsGesture')
       click(ptBR.nav.list)
@@ -782,7 +808,7 @@ describe('navigation', () => {
       })
 
       click(ptBR.nav.map)
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
 
       expect(fromTheList).toEqual([true])
       expect(heading.enable).toHaveBeenCalledTimes(2)
@@ -799,7 +825,7 @@ describe('navigation', () => {
       expect(heading.activeCount()).toBe(0)
 
       click(ptBR.nav.map)
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
       act(() => heading.emit(244))
       expect(pressed()).toBe('true')
       expect(heading.activeCount()).toBe(1)
@@ -813,7 +839,7 @@ describe('navigation', () => {
     test("the last project stored and in the list: the app opens on its map, as the current project", async () => {
       const { local } = renderReadyOver(await populatedStore(PROJECT_ID))
 
-      expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+      expect(await findMap('Apiário · 2 iscas')).toBeTruthy()
       expect(projectsHeading()).toBeNull()
       expect(screen.getByRole('button', { name: ptBR.nav.map }).getAttribute('aria-current')).toBe('page')
       expect([enabled(ptBR.nav.map), enabled(ptBR.nav.list)]).toEqual([true, true])
@@ -822,9 +848,9 @@ describe('navigation', () => {
 
       // Opening it again is not a change of the current project: nothing is written.
       click(ptBR.nav.list)
-      expect(await screen.findByRole('heading', { name: 'Apiário' })).toBeTruthy()
+      expect(await findList('Apiário · 2 iscas')).toBeTruthy()
       click(ptBR.nav.map)
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
       expect(local.rememberProject).not.toHaveBeenCalled()
     })
 
@@ -878,7 +904,7 @@ describe('navigation', () => {
         expect(mapShown()).toBe(false)
 
         await act(async () => gated.release())
-        expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
+        expect(await findMap('Apiário · 2 iscas')).toBeTruthy()
         expect(screen.queryByText(ptBR.loading)).toBeNull()
       },
     )
@@ -893,18 +919,18 @@ describe('navigation', () => {
       await screen.findByText('Isca 2')
       click(ptBR.nav.settings)
       click(ptBR.nav.map)
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
       expect(local.rememberProject.mock.calls).toEqual([[PROJECT_ID]])
 
       click(ptBR.nav.projects)
       click('Outro')
-      await screen.findByText('Outro · 1 isca')
+      await findMap('Outro · 1 isca')
       expect(local.rememberProject.mock.calls).toEqual([[PROJECT_ID], [OTHER_ID]])
     })
 
     test('decided once: a list change that removes the project does not move the screen to Projects', async () => {
       const { store, projects } = renderReadyOver(await populatedStore(PROJECT_ID))
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
 
       await act(async () => {
         await store.replaceProjects([{ id: OTHER_ID, name: 'Outro', role: 'OWNER', createdAt: '2026-11-01T12:00:00Z' }])
@@ -931,11 +957,11 @@ describe('navigation', () => {
         local.setSnapshot(nextSnapshot)
       })
 
-      expect(await screen.findByText('Outro · 1 isca')).toBeTruthy()
+      expect(await findMap('Outro · 1 isca')).toBeTruthy()
       expect(mapShown()).toBe(false)
       // The current project is the new one: Lista shows Outro.
       click(ptBR.nav.list)
-      expect(await screen.findByRole('heading', { name: 'Outro' })).toBeTruthy()
+      expect(await findList('Outro · 1 isca')).toBeTruthy()
     })
   })
 
@@ -970,7 +996,7 @@ describe('navigation', () => {
       await renderReady()
       await openList()
       click('Isca 1 Armada · desde 03/11')
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
 
       click(ptBR.sites.eventTypes.INSPECTED)
       click(ptBR.projects.cancel)
@@ -1000,7 +1026,7 @@ describe('navigation', () => {
       click(ptBR.nav.list)
       await screen.findByText('Isca 2')
       click(ptBR.nav.map)
-      await screen.findByText('Apiário · 2 iscas')
+      await findMap('Apiário · 2 iscas')
 
       expect(recordHeading()).toBeNull()
       expect(sitePanel()).toBeNull()

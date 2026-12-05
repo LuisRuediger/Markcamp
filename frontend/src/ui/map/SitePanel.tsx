@@ -7,6 +7,7 @@ import type { BaitSiteView, EventView, ProjectListEntry } from '../../core/local
 import type { LocalSession } from '../../core/localSession'
 import type { LocalSpecies } from '../../core/localStore'
 import { ptBR } from '../i18n/pt-BR'
+import { Chevron, CloseIcon } from '../icons'
 import IdentifyActions from '../IdentifyActions'
 import RejectionActions from '../RejectionActions'
 import { cycleLines, eventLines, rejectionText, siteSummary } from '../siteText'
@@ -16,7 +17,6 @@ import VoidActions from '../VoidActions'
 import { canRecord } from './canRecord'
 import RecordForm from './RecordForm'
 import { recordFailureText, type RecordFailure } from './recordFailure'
-import { Chevron, CloseIcon } from './StackPanel'
 
 // One bait site over the map (slice F4-7, decisions Y3 and Y10), where everything about a site
 // happens (slice F5-2a, decision C2-b: there is no Site screen). A card at the bottom of the

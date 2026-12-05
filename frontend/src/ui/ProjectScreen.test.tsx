@@ -1,10 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import type { BaitSiteEventType } from '../core/baitSiteStateMachine'
 import { createFakeLocalStore } from '../core/fakeLocalStore'
 import { toHistoryInstant, type HistoryInstant } from '../core/historyOrder'
 import { createProjectViewCache } from '../core/localMerge'
-import type { LocalBaitSite, LocalEvent, LocalStore, QueuePayload } from '../core/localStore'
+import type { LocalBaitSite, LocalEvent, LocalSpecies, LocalStore, QueuePayload } from '../core/localStore'
 import { createFakeLocalSession } from './fakeLocalSession'
 import { ptBR } from './i18n/pt-BR'
 import ProjectScreen from './ProjectScreen'
@@ -60,8 +60,9 @@ async function setup(prepare: (store: LocalStore) => Promise<void> = async () =>
   await prepare(store)
   const session = createFakeLocalSession()
   const onOpenSite = vi.fn<(baitSiteId: string) => void>()
-  render(<ProjectScreen view={createProjectViewCache(store)(P)} local={session} onOpenSite={onOpenSite} />)
-  return { local: session, onOpenSite }
+  const view = createProjectViewCache(store)(P)
+  const rendered = render(<ProjectScreen view={view} local={session} onOpenSite={onOpenSite} />)
+  return { store, view, local: session, onOpenSite, unmount: rendered.unmount }
 }
 
 async function row(name: string): Promise<HTMLElement> {
@@ -76,11 +77,11 @@ function rowTexts(): string[] {
     .map((item) => item.textContent ?? '')
 }
 
-test('loading, then the project name as the title', async () => {
+test('loading, then the project line as the title', async () => {
   await setup(confirmedProject)
 
   expect(screen.getByText(ptBR.sites.loading)).toBeTruthy()
-  expect(await screen.findByRole('heading', { name: 'Apiário' })).toBeTruthy()
+  expect(await screen.findByRole('heading', { level: 1, name: 'Apiário · 0 iscas' })).toBeTruthy()
 })
 
 test("rows in the view's order with name, status and since when (the last record that changed it)", async () => {
@@ -305,7 +306,273 @@ describe('no Voltar and no Novo ponto', () => {
       await store.enqueue({ kind: 'createProject', projectId: P, name: 'Offline' })
     })
 
-    expect(await screen.findByRole('heading', { name: 'Offline' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Offline · 0 iscas' })).toBeTruthy()
     expect(screen.queryByText(ptBR.sites.projectRejected)).toBeNull()
+  })
+})
+
+// The Lista to post (slice F5-3b): the map's header card, the project's numbers, the filter.
+describe('header, numbers and filter (slice F5-3b)', () => {
+  const SPECIES: LocalSpecies[] = [
+    { id: 'sp-jatai', commonName: 'Jataí', scientificName: 'Tetragonisca angustula' },
+    { id: 'sp-manda', commonName: 'Mandaçaia', scientificName: 'Melipona quadrifasciata' },
+  ]
+
+  function captured(id: string, baitSiteId: string, occurredAt: HistoryInstant, speciesId: string | null = null): LocalEvent {
+    return { ...event(id, baitSiteId, 'CAPTURED', occurredAt), speciesId }
+  }
+
+  /**
+   * Five sites, names against the id order: Zeta armed; Alfa captured (Mandaçaia); Beta empty
+   * (a capture with no species, collected); Gama lost (Jataí); Delta armed again after a
+   * collected Jataí capture. Installed 4 (not Beta), captures 4.
+   */
+  async function fiveSites(store: LocalStore) {
+    await store.replaceProjects([{ id: P, name: 'Apiário', role: 'OWNER', createdAt: '2026-11-01T12:00:00Z' }])
+    await store.replaceProjectSnapshot(P, {
+      baitSites: [site('s-1', 'Zeta'), site('s-2', 'Alfa'), site('s-3', 'Beta'), site('s-4', 'Gama'), site('s-5', 'Delta')],
+      events: [
+        event('a-1', 's-1', 'INSTALLED', local(11, 1)),
+        event('b-1', 's-2', 'INSTALLED', local(11, 1)),
+        captured('b-2', 's-2', local(11, 2), 'sp-manda'),
+        event('c-1', 's-3', 'INSTALLED', local(11, 1)),
+        captured('c-2', 's-3', local(11, 2)),
+        event('c-3', 's-3', 'COLLECTED', local(11, 3)),
+        event('d-1', 's-4', 'INSTALLED', local(11, 1)),
+        captured('d-2', 's-4', local(11, 2), 'sp-jatai'),
+        event('d-3', 's-4', 'LOST', local(11, 3)),
+        event('e-1', 's-5', 'INSTALLED', local(11, 1)),
+        captured('e-2', 's-5', local(11, 2), 'sp-jatai'),
+        event('e-3', 's-5', 'COLLECTED', local(11, 3)),
+        event('e-4', 's-5', 'INSTALLED', local(11, 4)),
+      ],
+      species: SPECIES,
+    })
+  }
+
+  const filterButton = () => screen.getByRole('button', { name: /^Filtrar iscas/ })
+  const dialog = () => screen.queryByRole('dialog', { name: ptBR.sites.filterTitle })
+  const rowNames = () =>
+    within(screen.getByRole('list')).getAllByRole('listitem').map((item) => item.querySelector('.site-row__name')?.textContent)
+
+  function stats() {
+    const region = screen.getByRole('region', { name: ptBR.sites.statsLabel })
+    return {
+      terms: within(region).getAllByRole('term').map((term) => term.textContent),
+      numbers: within(region).getAllByRole('definition').map((definition) => definition.textContent),
+      species: region.querySelector('.project-stats__species')?.textContent ?? null,
+    }
+  }
+
+  function openFilter(): HTMLElement {
+    fireEvent.click(filterButton())
+    const found = dialog()
+    if (found === null) throw new Error('no dialog')
+    return found
+  }
+
+  function choose(name: string) {
+    fireEvent.click(within(openFilter()).getByRole('button', { name }))
+  }
+
+  test('(j1) the h1 is the project line; "MarkCamp" is on screen, not a heading', async () => {
+    await setup(fiveSites)
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Apiário · 5 iscas' })).toBeTruthy()
+    expect(screen.getByText(ptBR.appTitle).tagName).toBe('P')
+    expect(screen.queryByRole('heading', { name: ptBR.appTitle })).toBeNull()
+  })
+
+  test("(j2) the numbers: in the field, captures, by species; the same with a filter (II9)", async () => {
+    await setup(fiveSites)
+    await screen.findByText('Zeta')
+    const expected = {
+      terms: ['instaladas', 'capturas'],
+      numbers: ['4', '4'],
+      species: 'Jataí 2 · Mandaçaia 1 · sem espécie 1',
+    }
+
+    expect(stats()).toEqual(expected)
+    expect(screen.getByText('sem espécie 1').classList.contains('project-stats__no-species')).toBe(true)
+
+    choose('Capturadas 1')
+
+    expect(rowNames()).toEqual(['Alfa'])
+    expect(stats()).toEqual(expected)
+  })
+
+  test('one of each: the singular labels', async () => {
+    await setup(async (store) => {
+      await confirmedProject(store, [site('s-1', 'Isca 1')], [event('e-1', 's-1', 'INSTALLED', local(11, 1)), captured('e-2', 's-1', local(11, 2))])
+    })
+    await screen.findByText('Isca 1')
+
+    expect(stats()).toEqual({ terms: ['instalada', 'captura'], numbers: ['1', '1'], species: 'sem espécie 1' })
+  })
+
+  test('(j3) the button opens "Mostrar iscas": Todas first and pressed, then each status with its count; none with 0', async () => {
+    await setup(fiveSites)
+    await screen.findByText('Zeta')
+    expect(filterButton().getAttribute('aria-label')).toBe(ptBR.sites.filter)
+    expect(filterButton().getAttribute('aria-haspopup')).toBe('dialog')
+    expect(filterButton().getAttribute('aria-expanded')).toBe('false')
+
+    const panel = openFilter()
+
+    expect(panel.getAttribute('aria-modal')).toBe('true')
+    expect(filterButton().getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(within(panel).getByRole('heading', { name: ptBR.sites.filterTitle }))
+    const options = within(panel)
+      .getAllByRole('button')
+      .filter((button) => button.hasAttribute('aria-pressed'))
+    // No "Com atividade": no site has that status.
+    expect(options.map((button) => button.textContent)).toEqual(['Todas 5', 'Armadas 2', 'Capturadas 1', 'Perdidas 1', 'Vazias 1'])
+    expect(options.map((button) => button.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false', 'false'])
+  })
+
+  test("(j4) Capturadas: the panel closes, only those sites in the view's order, the button and the line say it; Limpar filtro brings all back", async () => {
+    await setup(async (store) => {
+      await confirmedProject(
+        store,
+        // Names against the id order: the filtered list keeps the view's order.
+        [site('s-1', 'Zeta'), site('s-2', 'Alfa'), site('s-3', 'Beta')],
+        [
+          event('a-1', 's-1', 'INSTALLED', local(11, 1)),
+          captured('a-2', 's-1', local(11, 2)),
+          event('b-1', 's-2', 'INSTALLED', local(11, 1)),
+          event('c-1', 's-3', 'INSTALLED', local(11, 1)),
+          captured('c-2', 's-3', local(11, 2)),
+        ],
+      )
+    })
+    await screen.findByText('Zeta')
+    expect(screen.queryByRole('heading', { level: 2 })).toBeNull()
+
+    choose('Capturadas 2')
+
+    expect(dialog()).toBeNull()
+    expect(rowNames()).toEqual(['Zeta', 'Beta'])
+    expect(filterButton().getAttribute('aria-label')).toBe('Filtrar iscas: Capturadas')
+    expect(filterButton().classList.contains('filter-button--active')).toBe(true)
+    expect(filterButton().querySelector('.filter-button__dot')?.classList.contains('status-mark--captured')).toBe(true)
+    expect(document.activeElement).toBe(filterButton())
+    const line = screen.getByRole('heading', { level: 2, name: 'Capturadas · 2' })
+    expect(line.compareDocumentPosition(screen.getByRole('list')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: ptBR.sites.clearFilterLabel }))
+
+    expect(rowNames()).toEqual(['Zeta', 'Alfa', 'Beta'])
+    expect(screen.queryByRole('heading', { level: 2 })).toBeNull()
+    expect(screen.queryByRole('button', { name: ptBR.sites.clearFilterLabel })).toBeNull()
+    expect(filterButton().getAttribute('aria-label')).toBe(ptBR.sites.filter)
+    expect(filterButton().querySelector('.filter-button__dot')).toBeNull()
+    expect(document.activeElement).toBe(filterButton())
+  })
+
+  test.each<[string, (panel: HTMLElement) => void]>([
+    ['the X', (panel) => fireEvent.click(within(panel).getByRole('button', { name: ptBR.sites.filterClose }))],
+    ['Escape', (panel) => fireEvent.keyDown(within(panel).getByRole('heading', { name: ptBR.sites.filterTitle }), { key: 'Escape' })],
+    [
+      'the backdrop',
+      () => {
+        const backdrop = document.querySelector('.filter-backdrop')
+        if (backdrop === null) throw new Error('no backdrop')
+        expect(backdrop.getAttribute('aria-hidden')).toBe('true')
+        fireEvent.click(backdrop)
+      },
+    ],
+  ])('(j5) %s closes the panel, the filter unchanged, the focus back on the button', async (_name, close) => {
+    await setup(fiveSites)
+    await screen.findByText('Zeta')
+    choose('Perdidas 1')
+
+    close(openFilter())
+
+    expect(dialog()).toBeNull()
+    expect(document.querySelector('.filter-backdrop')).toBeNull()
+    expect(filterButton().getAttribute('aria-label')).toBe('Filtrar iscas: Perdidas')
+    expect(filterButton().getAttribute('aria-expanded')).toBe('false')
+    expect(rowNames()).toEqual(['Gama'])
+    expect(document.activeElement).toBe(filterButton())
+  })
+
+  test('(j6) a site with an invalid history shows under Todas only', async () => {
+    await setup(async (store) => {
+      await confirmedProject(
+        store,
+        [site('s-1', 'Isca 1'), site('s-2', 'Quebrada')],
+        [event('a-1', 's-1', 'INSTALLED', local(11, 1)), event('b-1', 's-2', 'INSTALLED', local(11, 1)), event('b-2', 's-2', 'LOST', local(11, 2))],
+      )
+    })
+    await screen.findByText('Quebrada')
+    expect(rowNames()).toEqual(['Isca 1', 'Quebrada'])
+
+    const options = within(openFilter())
+      .getAllByRole('button')
+      .filter((button) => button.hasAttribute('aria-pressed'))
+    expect(options.map((button) => button.textContent)).toEqual(['Todas 2', 'Armadas 1'])
+    fireEvent.click(options[1] as HTMLElement)
+
+    expect(rowNames()).toEqual(['Isca 1'])
+  })
+
+  test("(j7) the chosen status's count drops to 0: still in the panel, and the list says so", async () => {
+    const { store } = await setup(async (store) => {
+      await confirmedProject(store, [site('s-1', 'Isca 1')], [event('a-1', 's-1', 'INSTALLED', local(11, 1)), captured('a-2', 's-1', local(11, 2))])
+    })
+    await screen.findByText('Isca 1')
+    choose('Capturadas 1')
+    expect(rowNames()).toEqual(['Isca 1'])
+
+    // A sync: the capture was collected on another phone.
+    await act(async () => {
+      await store.replaceProjectSnapshot(P, {
+        baitSites: [site('s-1', 'Isca 1')],
+        events: [event('a-1', 's-1', 'INSTALLED', local(11, 1)), captured('a-2', 's-1', local(11, 2)), event('a-3', 's-1', 'COLLECTED', local(11, 3))],
+        species: [],
+      })
+    })
+
+    expect(await screen.findByText(ptBR.sites.filterEmpty)).toBeTruthy()
+    expect(screen.queryByRole('list')).toBeNull()
+    expect(screen.getByRole('heading', { level: 2, name: 'Capturadas · 0' })).toBeTruthy()
+    const options = within(openFilter())
+      .getAllByRole('button')
+      .filter((button) => button.hasAttribute('aria-pressed'))
+    expect(options.map((button) => [button.textContent, button.getAttribute('aria-pressed')])).toEqual([
+      ['Todas 1', 'false'],
+      ['Capturadas 0', 'true'],
+      ['Vazias 1', 'false'],
+    ])
+  })
+
+  test('(j8) the Lista opened again: Todas', async () => {
+    const { view, local: session, onOpenSite, unmount } = await setup(fiveSites)
+    await screen.findByText('Zeta')
+    choose('Perdidas 1')
+    expect(rowNames()).toEqual(['Gama'])
+
+    unmount()
+    render(<ProjectScreen view={view} local={session} onOpenSite={onOpenSite} />)
+
+    expect(filterButton().getAttribute('aria-label')).toBe(ptBR.sites.filter)
+    expect(rowNames()).toEqual(['Zeta', 'Alfa', 'Beta', 'Gama', 'Delta'])
+    expect(screen.queryByRole('heading', { level: 2 })).toBeNull()
+  })
+
+  test('(j9) a project with no site: the filter button is there, its panel has only "Todas 0"; the numbers at 0, no species line', async () => {
+    await setup(confirmedProject)
+
+    expect(await screen.findByText(ptBR.sites.empty)).toBeTruthy()
+    expect(stats()).toEqual({ terms: ['instaladas', 'capturas'], numbers: ['0', '0'], species: null })
+    expect(filterButton().getAttribute('aria-label')).toBe(ptBR.sites.filter)
+
+    const panel = openFilter()
+
+    const options = within(panel)
+      .getAllByRole('button')
+      .filter((button) => button.hasAttribute('aria-pressed'))
+    expect(options.map((button) => button.textContent)).toEqual(['Todas 0'])
+    expect(options.map((button) => button.getAttribute('aria-pressed'))).toEqual(['true'])
   })
 })

@@ -6,9 +6,9 @@ import type { LocalSpecies } from '../../core/localStore'
 import { chosenInstant, type DateChoice } from '../dateTime'
 import DateTimeField from '../DateTimeField'
 import { ptBR } from '../i18n/pt-BR'
+import { CloseIcon } from '../icons'
 import { speciesOptions } from '../speciesOptions'
 import type { RecordFailure } from './recordFailure'
-import { CloseIcon } from './StackPanel'
 
 // One event of a chosen type for one bait site (decision L4 of slice F3-3a), as the third mode
 // of the site panel (slice F5-2b, decisions C2-b and AA6: there is no Record screen): its date
