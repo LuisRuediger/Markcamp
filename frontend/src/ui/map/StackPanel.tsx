@@ -1,12 +1,11 @@
 import { useEffect, useId, useRef, type KeyboardEvent, type Ref } from 'react'
 import type { BaitSiteView } from '../../core/localMerge'
 import { ptBR } from '../i18n/pt-BR'
-import { siteSummary } from '../siteText'
-import StatusMark from '../StatusMark'
+import SiteRow from '../SiteRow'
 
 // The sites of an open stack (slice F4-6, decisions X4 and X5): a card at the bottom of the
 // map, above the attribution. One row per site, in the view's order (never sorted); a row
-// does what tapping a site's marker does.
+// does what tapping a site's marker does. The row is SiteRow, the Lista's too (slice F5-3a).
 
 interface StackPanelProps {
   /** The stack's sites, in the view's order: two or more. */
@@ -26,7 +25,7 @@ export function CloseIcon() {
   )
 }
 
-/** Decorative: the row's text is its name. Shared with the site panel (slice F4-7). */
+/** Decorative: the row's text is its name. Shared with SiteRow and the site panel (slice F4-7). */
 export function Chevron() {
   return (
     <svg className="stack-panel__chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -64,15 +63,7 @@ function StackPanel({ sites, onOpenSite, onClose, panelRef }: StackPanelProps) {
       <ul className="stack-panel__list">
         {sites.map((site) => (
           <li key={site.id}>
-            {/* The accessible name is the visible text: the name, then the summary. */}
-            <button type="button" className="stack-panel__row" onClick={() => onOpenSite(site.id)}>
-              <StatusMark replay={site.replay} />
-              <span className="stack-panel__text">
-                <span className="stack-panel__name">{site.name}</span>{' '}
-                <span className="stack-panel__summary">{siteSummary(site)}</span>
-              </span>
-              <Chevron />
-            </button>
+            <SiteRow site={site} onOpen={() => onOpenSite(site.id)} />
           </li>
         ))}
       </ul>

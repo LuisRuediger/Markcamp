@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import type { BaitSiteEventType } from '../core/baitSiteStateMachine'
 import { createFakeLocalStore } from '../core/fakeLocalStore'
 import { toHistoryInstant, type HistoryInstant } from '../core/historyOrder'
@@ -59,8 +59,9 @@ async function setup(prepare: (store: LocalStore) => Promise<void> = async () =>
   const store = createFakeLocalStore()
   await prepare(store)
   const session = createFakeLocalSession()
-  render(<ProjectScreen view={createProjectViewCache(store)(P)} local={session} onOpenSite={() => {}} />)
-  return { local: session }
+  const onOpenSite = vi.fn<(baitSiteId: string) => void>()
+  render(<ProjectScreen view={createProjectViewCache(store)(P)} local={session} onOpenSite={onOpenSite} />)
+  return { local: session, onOpenSite }
 }
 
 async function row(name: string): Promise<HTMLElement> {
@@ -103,9 +104,9 @@ test("rows in the view's order with name, status and since when (the last record
   await screen.findByText('Isca nova')
   // No "aguardando envio" on the queued site: that shows only in Ajustes (AA11).
   expect(rowTexts()).toEqual([
-    'Zeta · Armada · desde 03/11',
-    'Alfa · Capturada · desde 10/11',
-    'Isca nova · Armada · desde 12/11',
+    'Zeta Armada · desde 03/11',
+    'Alfa Capturada · desde 10/11',
+    'Isca nova Armada · desde 12/11',
   ])
 })
 
@@ -115,7 +116,7 @@ test('a site with no event left shows its status, no date and no pending mark', 
     await store.enqueue({ kind: 'voidEvent', projectId: P, baitSiteId: 's-1', eventId: 'e-1' })
   })
 
-  expect((await row('Isca 1')).textContent).toBe('Isca 1 · Vazia')
+  expect((await row('Isca 1')).textContent).toBe('Isca 1 Vazia')
 })
 
 test('a confirmed site with a pending event: its status and date, no pending mark (AA11)', async () => {
@@ -124,20 +125,26 @@ test('a confirmed site with a pending event: its status and date, no pending mar
     await store.enqueue(recordEvent('s-1', 'e-2', 'ACTIVITY', local(11, 5)))
   })
 
-  expect((await row('Isca 1')).textContent).toBe('Isca 1 · Com atividade · desde 05/11')
+  expect((await row('Isca 1')).textContent).toBe('Isca 1 Com atividade · desde 05/11')
 })
 
-test("a row shows its site's status mark beside the name button, not in it", async () => {
-  await setup(async (store) => {
+// One component with the stack panel's rows (decision HH1 of slice F5-3a).
+test('(h1) a row is one button named by the name and the summary, the status mark in it; it opens the site', async () => {
+  const { onOpenSite } = await setup(async (store) => {
     await confirmedProject(store, [site('s-1', 'Isca 1')], [event('e-1', 's-1', 'INSTALLED', local(11, 3))])
   })
 
   const item = await row('Isca 1')
+  const button = within(item).getByRole('button', { name: 'Isca 1 Armada · desde 03/11' })
+  expect(within(item).getAllByRole('button')).toEqual([button])
+  expect(button.classList.contains('site-row')).toBe(true)
   const mark = item.querySelector('.status-mark')
   expect(mark?.classList.contains('status-mark--armed')).toBe(true)
-  const button = within(item).getByRole('button', { name: 'Isca 1' })
-  expect(button.contains(mark)).toBe(false)
-  expect(mark?.parentElement).toBe(item)
+  expect(button.contains(mark)).toBe(true)
+
+  fireEvent.click(button)
+
+  expect(onOpenSite).toHaveBeenCalledExactlyOnceWith('s-1')
 })
 
 describe('rejected site', () => {
@@ -197,6 +204,25 @@ describe('rejected site', () => {
     expect(seq).toBeGreaterThan(1)
   })
 
+  // The site panel's box, without its hint (decision HH3 of slice F5-3a).
+  test("(h2) the site panel's box, in the site's li beside its button, without the panel's hint", async () => {
+    await setup(async (store) => {
+      await confirmedProject(store)
+      await rejected(store, createSite('s-1', 'Isca 1', local(11, 12)))
+    })
+
+    const item = await row('Isca 1')
+    const box = within(item).getByText(ptBR.sites.rejectedSite).parentElement
+    if (box === null) throw new Error('no rejection box')
+    expect(box.classList.contains('alert-box')).toBe(true)
+    expect(box.classList.contains('alert-box--actions')).toBe(true)
+    expect(item.contains(box)).toBe(true)
+    const rowButton = within(item).getByRole('button', { name: 'Isca 1 Armada · desde 12/11' })
+    expect(rowButton.contains(box)).toBe(false)
+    expect(within(box).getAllByRole('button').map((button) => button.textContent)).toEqual([ptBR.retry, ptBR.projects.discard])
+    expect(screen.queryByText(ptBR.map.panelRejectionHint)).toBeNull()
+  })
+
   test('Descartar needs the confirmation, then calls discard with the seq', async () => {
     let seq = 0
     const { local: session } = await setup(async (store) => {
@@ -246,6 +272,32 @@ describe('no Voltar and no Novo ponto', () => {
     })
 
     expect(await screen.findByText(ptBR.sites.projectRejected)).toBeTruthy()
+  })
+
+  // Before the list, so it is on the screen however long the list is (decision HH4 of slice F5-3a).
+  test('(h3) a rejected project: its text in a box without buttons, before the list', async () => {
+    await setup(async (store) => {
+      await rejected(store, { kind: 'createProject', projectId: P, name: 'Recusado' })
+      await store.enqueue(createSite('s-1', 'Isca 1', local(11, 12)))
+    })
+
+    const box = (await screen.findByText(ptBR.sites.projectRejected)).parentElement
+    if (box === null) throw new Error('no box')
+    expect(box.classList.contains('alert-box')).toBe(true)
+    expect(box.classList.contains('alert-box--actions')).toBe(false)
+    expect(within(box).queryAllByRole('button')).toEqual([])
+    expect(box.compareDocumentPosition(screen.getByRole('list')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  test('(h3) a rejected project with no site: the box before "Nenhum ponto ainda"', async () => {
+    await setup(async (store) => {
+      await rejected(store, { kind: 'createProject', projectId: P, name: 'Recusado' })
+    })
+
+    const box = (await screen.findByText(ptBR.sites.projectRejected)).parentElement
+    if (box === null) throw new Error('no box')
+    expect(box.classList.contains('alert-box')).toBe(true)
+    expect(box.compareDocumentPosition(screen.getByText(ptBR.sites.empty)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   test('a project that is only pending: no rejected text', async () => {

@@ -817,13 +817,30 @@ describe('stacks (slice F4-6)', () => {
     expect(lastProps()?.openSite).toBe('s-2')
   })
 
+  // The Lista's rows are the same component (decision HH1 of slice F5-3a): ProjectScreen.test.tsx (h1).
+  test('(h5) each row is a SiteRow: one button named by the name and the summary, the status mark in it', async () => {
+    await shown()
+
+    tap(stackButton())
+
+    const items = within(openPanel()).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    for (const [index, item] of items.entries()) {
+      const [button, ...others] = within(item).getAllByRole('button')
+      expect(others).toEqual([])
+      expect(button?.classList.contains('site-row')).toBe(true)
+      expect(button?.querySelector('.status-mark')).not.toBeNull()
+      expect(within(item).getByRole('button', { name: `Isca ${index + 1} Armada · desde 03/11` })).toBe(button)
+    }
+  })
+
   test("rows in the view's order, not by name", async () => {
     // The view is in id order; by name "Isca 10" would come before "Isca 9".
     await shown([site('s-1', 'Isca 9'), site('s-2', 'Isca 10')])
 
     tap(stackButton())
 
-    const names = [...openPanel().querySelectorAll('.stack-panel__name')].map((name) => name.textContent)
+    const names = [...openPanel().querySelectorAll('.site-row__name')].map((name) => name.textContent)
     expect(names).toEqual(['Isca 9', 'Isca 10'])
   })
 
@@ -880,7 +897,7 @@ describe('stacks (slice F4-6)', () => {
       tap(second)
 
       expect(lastProps()?.openStack).toBe('stack:s-3,s-4')
-      expect([...openPanel().querySelectorAll('.stack-panel__name')].map((name) => name.textContent)).toEqual(['Isca 3', 'Isca 4'])
+      expect([...openPanel().querySelectorAll('.site-row__name')].map((name) => name.textContent)).toEqual(['Isca 3', 'Isca 4'])
       expect(document.activeElement).toBe(screen.getByRole('heading', { name: '2 iscas no mesmo ponto' }))
     })
 
@@ -1545,7 +1562,7 @@ describe('the site panel content (slice F4-7)', () => {
 
     const alert = within(panel).getByText('Não foi possível salvar: Inspeção de 12/11, 15:00.').parentElement
     if (alert === null) throw new Error('no alert box')
-    expect(alert.classList.contains('site-panel__alert')).toBe(true)
+    expect(alert.classList.contains('alert-box')).toBe(true)
     expect(within(alert).getByText(ptBR.map.panelRejectionHint)).toBeTruthy()
     expect(typeButtons(panel)).toEqual([])
     expect(within(panel).queryByRole('heading', { name: ptBR.sites.recordHeading })).toBeNull()

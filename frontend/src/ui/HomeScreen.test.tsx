@@ -124,6 +124,21 @@ describe('rejected row', () => {
     expect(within(other).queryByText(ptBR.projects.rejectedName)).toBeNull()
   })
 
+  // The site panel's rejection box, one look for a rejection in the app (decision HH3-b of slice F5-3a).
+  test("(h4) the site panel's box, in the project's li beside its button", async () => {
+    await setup(async (store) => {
+      await rejectedProject(store, 'p-1', 'Blank', { status: 400, code: 'VALIDATION_FAILED' })
+    })
+
+    const item = await row('Blank')
+    const box = within(item).getByText(ptBR.projects.rejectedName).parentElement
+    if (box === null) throw new Error('no rejection box')
+    expect(box.classList.contains('alert-box')).toBe(true)
+    expect(box.classList.contains('alert-box--actions')).toBe(true)
+    expect(item.contains(box)).toBe(true)
+    expect(within(item).getByRole('button', { name: 'Blank' }).contains(box)).toBe(false)
+  })
+
   test("Tentar de novo calls retry with the item's seq", async () => {
     let seq = 0
     const { local } = await setup(async (store) => {

@@ -693,7 +693,8 @@ main.map-screen {
   border-top: 1px solid var(--color-divider);
 }
 
-.stack-panel__row {
+/* A site's row (SiteRow, decision HH1 of slice F5-3a): the stack panel's and the Lista's. */
+.site-row {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -707,23 +708,23 @@ main.map-screen {
   cursor: pointer;
 }
 
-.stack-panel__row .status-mark {
+.site-row .status-mark {
   margin-right: 0;
 }
 
-.stack-panel__text {
+.site-row__text {
   flex: 1;
   min-width: 0;
 }
 
-.stack-panel__name {
+.site-row__name {
   display: block;
   font-size: 16px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
-.stack-panel__summary {
+.site-row__summary {
   display: block;
   font-size: 14px;
   color: var(--color-text-secondary);
@@ -1014,7 +1015,9 @@ main.map-screen {
   cursor: pointer;
 }
 
-.site-panel__alert {
+/* The app's one alert box (decision HH3 of slice F5-3a): the site panel's and the new site
+   panel's, a rejected project's notice on the Lista, and (with --actions) every rejection. */
+.alert-box {
   /* The design's alert background; no token has this value. */
   background: #FDE7DD;
   color: var(--color-alert);
@@ -1024,28 +1027,33 @@ main.map-screen {
   line-height: 1.4;
 }
 
-/* A site rejection, fixed from the panel (decision AA2 of slice F5-2a): RejectionActions' text,
-   the hint, then two buttons side by side. Styled from here: RejectionActions keeps its look on
-   Projetos and the Lista. While a discard is being confirmed, RejectionActions shows three
-   buttons (Tentar de novo, Confirmar descarte, Cancelar): Tentar de novo is hidden then, and the
-   other two take the two looks. */
+/* Inside the site panel .site-panel p already does this; on the Lista and Projetos it is here. */
+.alert-box p {
+  margin: 0;
+}
+
+/* A rejection (decision AA2 of slice F5-2a, on the Lista and Projetos too since HH3 of slice
+   F5-3a): RejectionActions' text in bold, the hint (the site panel's only), then two buttons
+   side by side. While a discard is being confirmed, RejectionActions shows three buttons
+   (Tentar de novo, Confirmar descarte, Cancelar): Tentar de novo is hidden then, and the other
+   two take the two looks. */
 /* The button order these rules rely on is guarded by SitePanel.test.tsx ("…: the button order styles.css relies on"). */
-.site-panel__alert--actions {
+.alert-box--actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px 8px;
   padding: 10px 14px 12px;
 }
 
-.site-panel__alert--actions > p {
+.alert-box--actions > p {
   grid-column: 1 / -1;
 }
 
-.site-panel .site-panel__alert--actions > p:first-child {
+.alert-box--actions > p:first-child {
   font-weight: 600;
 }
 
-.site-panel__alert--actions > button {
+.alert-box--actions > button {
   min-width: 0;
   height: 48px;
   min-height: 48px;
@@ -1056,22 +1064,22 @@ main.map-screen {
   cursor: pointer;
 }
 
-.site-panel__alert--actions > button:nth-of-type(1),
-.site-panel__alert--actions:has(> button:nth-of-type(3)) > button:nth-of-type(2) {
+.alert-box--actions > button:nth-of-type(1),
+.alert-box--actions:has(> button:nth-of-type(3)) > button:nth-of-type(2) {
   background: var(--color-surface);
   border: 1.5px solid var(--color-text);
   color: var(--color-text);
 }
 
-.site-panel__alert--actions > button:nth-of-type(2),
-.site-panel__alert--actions:has(> button:nth-of-type(3)) > button:nth-of-type(3) {
+.alert-box--actions > button:nth-of-type(2),
+.alert-box--actions:has(> button:nth-of-type(3)) > button:nth-of-type(3) {
   background: transparent;
   /* The design's border on the alert background; no token has this value. */
   border: 1.5px solid #E4B9A6;
   color: var(--color-alert);
 }
 
-.site-panel__alert--actions:has(> button:nth-of-type(3)) > button:nth-of-type(1) {
+.alert-box--actions:has(> button:nth-of-type(3)) > button:nth-of-type(1) {
   display: none;
 }
 
@@ -1646,7 +1654,7 @@ main.map-screen--aiming {
 
 /* Why the site panel's form did not save (EE4 of slice F5-2c, mockup "F5-2c · EE4"): a box of
    its own just above the panel, 8 px over it, so the panel never grows for a message. The
-   alert's look (.site-panel__alert) with the floating shadow; a longer text grows it upwards.
+   alert's look (.alert-box) with the floating shadow; a longer text grows it upwards.
    On the panel's one height, not its box: smaller only on a screen too short for it (the
    max-height), where the box then floats higher. */
 .site-panel-alert {
@@ -1798,17 +1806,33 @@ main.page {
   overflow-wrap: anywhere;
 }
 
+/* The rejection box (.alert-box--actions) under the row: it starts under the name (48 = the
+   row's 14 px padding + the 22 px icon + the 12 px gap). */
 .project-row__rejection {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 0 14px 14px 48px;
+  margin: 0 14px 14px 48px;
 }
 
-.project-row__rejection p {
-  flex-basis: 100%;
+/* The Lista (slice F5-3a): Projetos' page. Its top is provisional: slice F5-3b replaces it
+   with a header. A rejected project's notice comes under the title, before the list (HH4). */
+.project-rejected {
+  margin-bottom: 16px;
+}
+
+/* The list is the card, one SiteRow per site. */
+.site-list {
   margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.site-list > li + li {
+  border-top: 1px solid var(--color-divider);
+}
+
+/* A site's rejection box under its row, starting under the name (50 = the row's 18 px padding
+   + the 20 px mark + the 12 px gap). */
+.site-list__rejection {
+  margin: 0 14px 14px 50px;
 }
 
 /* Ajustes. */

@@ -131,7 +131,7 @@ function NewSitePanel({ projectId, suggestedName, commands, pointAt, onClose, on
         </label>
         <DateTimeField value={date} onChange={setDate} />
         {failure !== null && (
-          <div role="alert" className="site-panel__alert">
+          <div role="alert" className="alert-box">
             {FAILURE_TEXT[failure]}
           </div>
         )}

@@ -306,7 +306,7 @@ describe('navigation', () => {
     await openList()
     expect(listHeading()).toBeTruthy()
 
-    click('Isca 1')
+    click('Isca 1 Armada · desde 03/11')
 
     expect(await screen.findByText('Apiário · 2 iscas')).toBeTruthy()
     expect(listHeading()).toBeNull()
@@ -969,7 +969,7 @@ describe('navigation', () => {
     test('from a site opened on the Lista: the form, then Cancelar, back to its panel', async () => {
       await renderReady()
       await openList()
-      click('Isca 1')
+      click('Isca 1 Armada · desde 03/11')
       await screen.findByText('Apiário · 2 iscas')
 
       click(ptBR.sites.eventTypes.INSPECTED)

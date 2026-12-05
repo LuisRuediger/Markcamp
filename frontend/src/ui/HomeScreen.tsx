@@ -58,8 +58,9 @@ function ProjectRow({
   const { rejection } = project
 
   // The rejection is a sibling of the button, not inside it: the button's accessible name stays
-  // the project's name. No "aguardando envio": that shows only in Ajustes (decision AA11 of
-  // slice F5-2a).
+  // the project's name. It is the site panel's rejection box, the app's one look for a
+  // rejection (decision HH3-b of slice F5-3a). No "aguardando envio": that shows only in Ajustes
+  // (decision AA11 of slice F5-2a).
   return (
     <li className="project-row">
       <button type="button" className="project-row__open" onClick={onOpen}>
@@ -68,7 +69,7 @@ function ProjectRow({
         <RowIcon className="project-row__icon" size={18} path={CHEVRON_PATH} />
       </button>
       {rejection !== null && (
-        <div className="project-row__rejection">
+        <div className="alert-box alert-box--actions project-row__rejection">
           <RejectionActions key={rejection.seq} text={rejectionText(rejection.code)} seq={rejection.seq} local={local} />
         </div>
       )}

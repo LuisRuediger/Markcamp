@@ -465,11 +465,11 @@ function SitePanel({
 
   const alert =
     blocked === 'project' ? (
-      <div className="site-panel__alert">
+      <div className="alert-box">
         <p>{ptBR.sites.projectRejected}</p>
       </div>
     ) : blocked === 'site' && site.rejection !== null ? (
-      <div className="site-panel__alert site-panel__alert--actions">
+      <div className="alert-box alert-box--actions">
         <RejectionActions
           key={site.rejection.seq}
           text={rejectionText(site.rejection)}
