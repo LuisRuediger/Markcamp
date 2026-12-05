@@ -4,7 +4,7 @@
 - **Date:** 2026-10-27
 - **Deciders:** Luis
 - **Amends:** ADR 0003 (entity name only; the decision stands)
-- **Amended:** 2026-11-06 (bait site events slice B2: a site whose events are all voided has status EMPTY; voided_at is set by the database)
+- **Amended:** 2026-11-06 (bait site events slice B2: a site whose events are all voided has status EMPTY; voided_at is set by the database); 2026-12-04 (slice F5-2d: an IDENTIFIED belongs to the cycle of the capture it identifies; the 2000-01-01 floor of occurred_at written down)
 
 ## Context
 
@@ -95,6 +95,23 @@ capture, leaves a history the state machine rejects.
    an `IDENTIFIED` needs an earlier capture). Chosen. Hiding a site from the map is a
    separate feature (archiving).
 
+### The cycle of a late identification (amendment, slice F5-2d)
+
+A species is often confirmed weeks after the capture, sometimes after the bait was collected
+and a new one installed at the same site. By the rule as first written, that `IDENTIFIED`
+would belong to the new cycle, away from the capture it names.
+
+1. **Keep the rule; the identification shows in the later cycle.** The species of a past
+   capture would be read in a cycle that has nothing to do with it. Rejected.
+2. **Reject identifying a capture whose cycle has closed.** A species learned after the
+   collection could never be recorded. Rejected.
+3. **Record the identification with the capture's `occurred_at`.** A false date to fix a
+   screen. Rejected.
+4. **An `IDENTIFIED` belongs to the cycle of the capture it identifies, and keeps its real
+   date.** Chosen. Status, validation and statistics are unchanged: `IDENTIFIED` changes no
+   status, must still occur after its capture, and the species was already the capture's
+   (derived rule 4).
+
 ## Decision
 
 **The core entity is the bait site (table `bait_sites`), and its history is an
@@ -112,8 +129,11 @@ naming in ADR 0003; its decision (a specific domain entity, no generic marker) s
 - A cycle starts with `INSTALLED` and ends with `COLLECTED`, `REMOVED`, or the next
   `INSTALLED` (re-arming after a lost colony).
 - A site has at most one open cycle. Two baits on the same tree are two sites.
-- The cycle an event belongs to is derived: the latest non-voided `INSTALLED` at or
-  before it. There is no `cycle_id` column.
+- The cycle an event belongs to is derived: the latest non-voided `INSTALLED` at or before it,
+  except an `IDENTIFIED`, which belongs to the cycle of the capture it identifies, whatever its
+  date (amendment, slice F5-2d). There is no `cycle_id` column. In the client, cycles are
+  computed by a pure function in the core from the same non-voided events, in the same
+  `(occurred_at, id)` order, that the replay uses (ADR 0007).
 - Sites are not deactivated in the MVP. A site without a bait has status `EMPTY`.
 - Moving an empty bait from site A to site B is `REMOVED` at A plus `INSTALLED` at B. The
   UI may offer this as a single "move" action; the model does not change.
@@ -167,6 +187,7 @@ re-arming.
 
 - Full history is preserved and trustworthy; statistics are computed from facts.
 - A site's history is continuous across cycles, which is what capture statistics need.
+- A late identification is read next to the capture it names.
 - Append-only events do not conflict during offline sync: two devices only add rows.
 - Constraints live in the database where possible.
 - A missing species never blocks recording a capture in the field.
@@ -201,7 +222,7 @@ re-arming.
 2. **Two timestamps.** `occurred_at` is when it happened in the field, sent by the
    client. `recorded_at` is set by the server when the row is stored. `occurred_at`
    must not be in the future beyond a small clock tolerance (configurable, initially
-   10 minutes).
+   10 minutes), and not before 2000-01-01 (`OccurredAtValidator.EARLIEST`).
 3. **Status is derived** from the latest non-voided state-changing event by
    `occurred_at`, with `id` (UUID v7) as tie-breaker, using the status table above.
    A site with no non-voided state-changing event has status `EMPTY`; this only happens

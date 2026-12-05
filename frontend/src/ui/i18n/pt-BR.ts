@@ -1,6 +1,17 @@
+import type { CycleEndType } from '../../core/baitSiteCycles'
 import type { RecordableType } from '../../core/baitSiteRules'
 import type { BaitSiteEventType, BaitSiteStatus } from '../../core/baitSiteStateMachine'
 import type { SignInFailureKind } from '../../core/sessionStore'
+
+/**
+ * The species of a closed cycle's last capture, for its line (GG5 of slice F5-2d), in three ways:
+ * its name; none recorded (the effective species id is null); or an id not in the catalogue
+ * (never synced, or not in it yet), which says nothing rather than "sem espécie".
+ */
+export type CaptureSpecies =
+  | { readonly kind: 'named'; readonly name: string }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'notInCatalogue' }
 
 // The event types as nouns inside a sentence: lower case, no article. Every noun is feminine, and
 // the sentences below use "uma / a / da / esta" on that; a masculine type needs its own template.
@@ -224,5 +235,24 @@ export const ptBR = {
     chooseSpecies: 'Escolha a espécie',
     identifyFailed: 'Não foi possível identificar esta captura agora.',
     captureOf: (dayMonth: string) => `captura de ${dayMonth}`,
+    // The full history grouped by cycle (AA16 of slice F5-2d): a closed cycle is one line, how it
+    // ended and when (GG4), then its last capture with the species that counts (GG5).
+    previousCycles: 'Ciclos anteriores',
+    cycleEnded: {
+      COLLECTED: (dayMonth: string) => `Coletada em ${dayMonth}`,
+      REMOVED: (dayMonth: string) => `Retirada em ${dayMonth}`,
+      LOST: (dayMonth: string) => `Perdida em ${dayMonth}`,
+    } satisfies Record<CycleEndType, (dayMonth: string) => string>,
+    cycleCapture: (dayMonth: string, species: CaptureSpecies) => {
+      switch (species.kind) {
+        case 'named':
+          return `Captura de ${dayMonth} · ${species.name}`
+        case 'none':
+          return `Captura de ${dayMonth} · sem espécie`
+        case 'notInCatalogue':
+          return `Captura de ${dayMonth}`
+      }
+    },
+    cycleNoCapture: 'Sem captura',
   },
 } as const

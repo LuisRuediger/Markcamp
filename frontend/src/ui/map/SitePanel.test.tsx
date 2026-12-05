@@ -241,6 +241,47 @@ function typeButtons(): string[] {
     .filter((label) => TYPE_LABELS.has(label))
 }
 
+/** A past cycle's rows in the history (AA16 of slice F5-2d), top to bottom; not in historyRows(). */
+function cycleRows(): HTMLElement[] {
+  return [...panel().querySelectorAll<HTMLElement>('.history__cycle')]
+}
+
+/** A past cycle's line as "title · detail". */
+function cycleText(row: HTMLElement): string {
+  const titleText = row.querySelector('.history__cycle-title')?.textContent ?? ''
+  const detail = row.querySelector('.history__cycle-detail')?.textContent ?? ''
+  return `${titleText} · ${detail}`
+}
+
+function cycleTexts(): string[] {
+  return cycleRows().map(cycleText)
+}
+
+/** The button of a past cycle's row: its own, not one of its records'. */
+function cycleButton(row: HTMLElement): HTMLButtonElement {
+  const button = row.querySelector<HTMLButtonElement>(':scope > .history__cycle-body > button')
+  if (button === null) throw new Error('no cycle button')
+  return button
+}
+
+function cycleRow(text: string): HTMLElement {
+  const row = cycleRows().find((candidate) => cycleText(candidate) === text)
+  if (row === undefined) throw new Error(`no cycle row for ${text}`)
+  return row
+}
+
+/** Each cycle's aria-expanded, top to bottom. */
+function cyclesExpanded(): (string | null)[] {
+  return cycleRows().map((row) => cycleButton(row).getAttribute('aria-expanded'))
+}
+
+/** Taps every collapsed past cycle open, so its records are rows of the history. */
+function expandCycles() {
+  for (const row of cycleRows()) {
+    if (cycleButton(row).getAttribute('aria-expanded') === 'false') fireEvent.click(cycleButton(row))
+  }
+}
+
 const deleteButton = (row: HTMLElement) => within(row).queryByRole('button', { name: ptBR.sites.voidAction })
 const identifyButton = (row: HTMLElement) => within(row).queryByRole('button', { name: ptBR.sites.identifyAction })
 
@@ -524,6 +565,8 @@ describe('the history: its rows', () => {
         event('e-10', 'REMOVED', local(11, 10)),
       ]),
     )
+    // Two closed cycles: the newer starts open (GG2 of slice F5-2d); the older opens on a tap.
+    expandCycles()
     const dot = (row: HTMLElement) => {
       const column = row.querySelector('.history__dot')
       if (column?.querySelector('.history__dot-neutral') !== null) return 'neutral'
@@ -543,7 +586,8 @@ describe('the history: its rows', () => {
       ['Atividade', 'active'],
       ['Instalação', 'armed'],
     ])
-    expect(rows.map((row) => row.querySelector('.history__line') !== null)).toEqual([...Array<boolean>(9).fill(true), false])
+    // Each cycle's INSTALLED is the last record of its own list (AA16): no line under it.
+    expect(rows.map((row) => row.querySelector('.history__line') !== null)).toEqual([true, false, ...Array<boolean>(7).fill(true), false])
     for (const row of rows) expect(row.querySelector('.history__dot')?.getAttribute('aria-hidden')).toBe('true')
   })
 
@@ -580,6 +624,230 @@ describe('the history: its rows', () => {
 
     expect(within(panel()).getAllByRole('button', { name: ptBR.sites.voidAction })).toHaveLength(3)
     expect(within(panel()).queryByRole('button', { name: ptBR.sites.identifyAction })).toBeNull()
+  })
+})
+
+describe('the history grouped by cycle (AA16 of slice F5-2d)', () => {
+  // Three cycles: lost 12/09 (a capture of 20/08 with no species); collected 02/11 (a capture of
+  // 15/10, Jataí); the open one, installed 05/11, with an activity 08/11.
+  const LOST_CYCLE = [
+    event('e-a1', 'INSTALLED', local(8, 1)),
+    event('e-a2', 'CAPTURED', local(8, 20)),
+    event('e-a3', 'LOST', local(9, 12)),
+  ]
+  const COLLECTED_CYCLE = [
+    event('e-b1', 'INSTALLED', local(9, 15)),
+    event('e-b2', 'CAPTURED', local(10, 15), JATAI.id),
+    event('e-b3', 'COLLECTED', local(11, 2)),
+  ]
+  const OPEN_CYCLE = [event('e-c1', 'INSTALLED', local(11, 5)), event('e-c2', 'ACTIVITY', local(11, 8))]
+  const THREE_CYCLES = [...LOST_CYCLE, ...COLLECTED_CYCLE, ...OPEN_CYCLE]
+  const COLLECTED_LINE = 'Coletada em 02/11 · Captura de 15/10 · Jataí'
+  const LOST_LINE = 'Perdida em 12/09 · Captura de 20/08 · sem espécie'
+
+  /** The history list's own items, top to bottom: a record row, the subtitle or a past cycle. */
+  function listItems(): string[] {
+    const list = panel().querySelector('ul.history')
+    return [...(list?.children ?? [])].map((item) =>
+      item.classList.contains('history__row') ? 'row' : item.classList.contains('history__cycle') ? 'cycle' : item.textContent ?? '',
+    )
+  }
+
+  const subtitle = () => within(panel()).queryByRole('heading', { level: 4, name: ptBR.sites.previousCycles })
+
+  test('(h1) the open cycle\'s records, then "Ciclos anteriores", then each past cycle as one collapsed line, newest first', async () => {
+    await inHistory((store) => confirmedSite(store, THREE_CYCLES))
+
+    expect(historyTexts()).toEqual(['Atividade · 08/11, 10:00', 'Instalação · 05/11, 10:00'])
+    expect(listItems()).toEqual(['row', 'row', ptBR.sites.previousCycles, 'cycle', 'cycle'])
+    expect(subtitle()?.closest('li')?.parentElement?.classList.contains('history')).toBe(true)
+    expect(cycleTexts()).toEqual([COLLECTED_LINE, LOST_LINE])
+    expect(cyclesExpanded()).toEqual(['false', 'false'])
+    // Its name is its text, the two parts apart.
+    expect(within(panel()).getByRole('button', { name: 'Coletada em 02/11 Captura de 15/10 · Jataí' })).toBe(cycleButton(cycleRow(COLLECTED_LINE)))
+    // The open cycle's INSTALLED is the last of its records: no line under it.
+    expect(historyRows().map((row) => row.querySelector('.history__line') !== null)).toEqual([true, false])
+  })
+
+  test('(h2) a tap opens a line on its records, with the trash and the chip; another tap closes it; two can be open (GG3)', async () => {
+    await inHistory((store) => confirmedSite(store, THREE_CYCLES))
+    const collected = cycleButton(cycleRow(COLLECTED_LINE))
+
+    collected.focus()
+    fireEvent.click(collected)
+
+    expect(collected.getAttribute('aria-expanded')).toBe('true')
+    // The focus stays on the line.
+    expect(document.activeElement).toBe(collected)
+    const records = cycleRow(COLLECTED_LINE).querySelectorAll<HTMLElement>('.history__row')
+    expect([...records].map(rowText)).toEqual(['Coleta · 02/11, 10:00', 'Captura · 15/10, 10:00 · Jataí', 'Instalação · 15/09, 10:00'])
+    expect([...records].map((row) => deleteButton(row) !== null)).toEqual([true, true, true])
+    expect(rowsWithIdentify()).toEqual(['Captura · 15/10, 10:00 · Jataí'])
+    expect([...records].map((row) => row.querySelector('.history__line') !== null)).toEqual([true, true, false])
+
+    fireEvent.click(cycleButton(cycleRow(LOST_LINE)))
+
+    expect(cyclesExpanded()).toEqual(['true', 'true'])
+    expect(rowsWithIdentify()).toEqual(['Captura · 15/10, 10:00 · Jataí', 'Captura · 20/08, 10:00'])
+
+    fireEvent.click(collected)
+
+    expect(cyclesExpanded()).toEqual(['false', 'true'])
+    expect(cycleRow(COLLECTED_LINE).querySelector('.history__row')).toBeNull()
+    expect(historyTexts()).toEqual([
+      'Atividade · 08/11, 10:00',
+      'Instalação · 05/11, 10:00',
+      'Perda · 12/09, 10:00',
+      'Captura · 20/08, 10:00',
+      'Instalação · 01/08, 10:00',
+    ])
+  })
+
+  test('(h3) no open cycle: no subtitle; the most recent cycle open, the others closed (GG2); its capture offers "Identificar espécie"', async () => {
+    await inHistory((store) => confirmedSite(store, [...LOST_CYCLE, ...COLLECTED_CYCLE]))
+
+    expect(subtitle()).toBeNull()
+    expect(listItems()).toEqual(['cycle', 'cycle'])
+    expect(cycleTexts()).toEqual([COLLECTED_LINE, LOST_LINE])
+    expect(cyclesExpanded()).toEqual(['true', 'false'])
+    expect(historyTexts()).toEqual(['Coleta · 02/11, 10:00', 'Captura · 15/10, 10:00 · Jataí', 'Instalação · 15/09, 10:00'])
+    expect(rowsWithIdentify()).toEqual(['Captura · 15/10, 10:00 · Jataí'])
+  })
+
+  test('(h4) a line opened, back to compact and into the history again: the rule again (closed with an open cycle)', async () => {
+    await inHistory((store) => confirmedSite(store, THREE_CYCLES))
+    fireEvent.click(cycleButton(cycleRow(COLLECTED_LINE)))
+    expect(cyclesExpanded()).toEqual(['true', 'false'])
+
+    fireEvent.click(within(panel()).getByRole('button', { name: ptBR.map.closeHistory }))
+    openHistory()
+
+    expect(cyclesExpanded()).toEqual(['false', 'false'])
+  })
+
+  test('(h5) an invalid history: the plain list of every record, no cycle rows', async () => {
+    await inHistory((store) =>
+      confirmedSite(store, [
+        event('e-1', 'INSTALLED', local(11, 3)),
+        event('e-2', 'REMOVED', local(11, 4)),
+        event('e-3', 'INSTALLED', local(11, 5)),
+        event('e-4', 'LOST', local(11, 6)),
+      ]),
+    )
+
+    expect(within(panel()).getByText(`${ptBR.sites.invalidHistory} · desde 06/11`)).toBeTruthy()
+    expect(cycleRows()).toEqual([])
+    expect(subtitle()).toBeNull()
+    expect(historyTexts()).toEqual(['Perda · 06/11, 10:00', 'Instalação · 05/11, 10:00', 'Retirada · 04/11, 10:00', 'Instalação · 03/11, 10:00'])
+  })
+
+  test('(h6) a late identification shows in its capture\'s cycle, not among the open cycle\'s records', async () => {
+    await inHistory((store) =>
+      confirmedSite(
+        store,
+        [
+          event('e-1', 'INSTALLED', local(11, 3)),
+          event('e-2', 'CAPTURED', local(11, 4)),
+          event('e-3', 'COLLECTED', local(11, 5)),
+          event('e-4', 'INSTALLED', local(11, 6)),
+          event('e-5', 'ACTIVITY', local(11, 7)),
+          identified('e-6', 'e-2', MANDACAIA.id, local(11, 8)),
+        ],
+        SPECIES,
+      ),
+    )
+
+    expect(historyTexts()).toEqual(['Atividade · 07/11, 10:00', 'Instalação · 06/11, 10:00'])
+    expect(cycleTexts()).toEqual(['Coletada em 05/11 · Captura de 04/11 · Mandaçaia'])
+
+    fireEvent.click(cycleButton(cycleRow('Coletada em 05/11 · Captura de 04/11 · Mandaçaia')))
+
+    const records = cycleRow('Coletada em 05/11 · Captura de 04/11 · Mandaçaia').querySelectorAll<HTMLElement>('.history__row')
+    expect([...records].map(rowText)).toEqual([
+      'Identificação · 08/11, 10:00 · Mandaçaia · captura de 04/11',
+      'Coleta · 05/11, 10:00',
+      'Captura · 04/11, 10:00 · Mandaçaia',
+      'Instalação · 03/11, 10:00',
+    ])
+  })
+
+  test.each<[string, LocalEvent[], string]>([
+    [
+      'COLLECTED, with the species',
+      [event('e-1', 'INSTALLED', local(11, 1)), event('e-2', 'CAPTURED', local(11, 2), JATAI.id), event('e-3', 'COLLECTED', local(11, 3))],
+      'Coletada em 03/11 · Captura de 02/11 · Jataí',
+    ],
+    [
+      'REMOVED, no capture',
+      [event('e-1', 'INSTALLED', local(11, 1)), event('e-2', 'ACTIVITY', local(11, 2)), event('e-3', 'REMOVED', local(11, 3))],
+      'Retirada em 03/11 · Sem captura',
+    ],
+    [
+      'LOST, then INSTALLED: the date of the loss',
+      [event('e-1', 'INSTALLED', local(11, 1)), event('e-2', 'CAPTURED', local(11, 2)), event('e-3', 'LOST', local(11, 3))],
+      'Perdida em 03/11 · Captura de 02/11 · sem espécie',
+    ],
+    [
+      'two captures: the last',
+      [
+        event('e-1', 'INSTALLED', local(11, 1)),
+        event('e-2', 'CAPTURED', local(11, 2), JATAI.id),
+        event('e-3', 'LOST', local(11, 3)),
+        event('e-4', 'CAPTURED', local(11, 4), MANDACAIA.id),
+        event('e-5', 'COLLECTED', local(11, 5)),
+      ],
+      'Coletada em 05/11 · Captura de 04/11 · Mandaçaia',
+    ],
+    [
+      'the species that counts, through an identification',
+      [
+        event('e-1', 'INSTALLED', local(11, 1)),
+        event('e-2', 'CAPTURED', local(11, 2), JATAI.id),
+        identified('e-3', 'e-2', BORA.id, local(11, 3)),
+        event('e-4', 'COLLECTED', local(11, 4)),
+      ],
+      'Coletada em 04/11 · Captura de 02/11 · Borá',
+    ],
+    [
+      'no species: "sem espécie"',
+      [event('e-1', 'INSTALLED', local(11, 1)), event('e-2', 'CAPTURED', local(11, 2)), event('e-3', 'COLLECTED', local(11, 3))],
+      'Coletada em 03/11 · Captura de 02/11 · sem espécie',
+    ],
+    [
+      'a species not in the catalogue: no suffix',
+      [event('e-1', 'INSTALLED', local(11, 1)), event('e-2', 'CAPTURED', local(11, 2), 'sp-unknown'), event('e-3', 'COLLECTED', local(11, 3))],
+      'Coletada em 03/11 · Captura de 02/11',
+    ],
+  ])('(h7) the line: %s', async (_name, events, line) => {
+    // Installed again on 20/11, so each of these is a past cycle.
+    await inHistory((store) => confirmedSite(store, [...events, event('e-9', 'INSTALLED', local(11, 20))], SPECIES))
+
+    expect(cycleTexts()).toEqual([line])
+  })
+
+  test('(h8) a site rejection: the lines still there and still open; inside, no trash and no chip', async () => {
+    await inHistory(async (store) => {
+      await confirmedSite(store, THREE_CYCLES)
+      await rejected(store, recordEvent('e-c3', 'INSPECTED', local(11, 12, 15, 30)))
+    })
+
+    expect(cycleTexts()).toEqual([COLLECTED_LINE, LOST_LINE])
+    fireEvent.click(cycleButton(cycleRow(COLLECTED_LINE)))
+
+    expect(cyclesExpanded()).toEqual(['true', 'false'])
+    expect(historyTexts()).toContain('Captura · 15/10, 10:00 · Jataí')
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.voidAction })).toBeNull()
+    expect(within(panel()).queryByRole('button', { name: ptBR.sites.identifyAction })).toBeNull()
+  })
+
+  test('(h9) only an open cycle: no subtitle, no cycle rows, the list as before', async () => {
+    await inHistory((store) => confirmedSite(store, CAPTURED_HISTORY))
+
+    expect(subtitle()).toBeNull()
+    expect(cycleRows()).toEqual([])
+    expect(listItems()).toEqual(['row', 'row', 'row'])
+    expect(historyTexts()).toEqual(['Captura · 10/11, 10:00 · Jataí', 'Atividade · 09/11, 10:00', 'Instalação · 03/11, 10:00'])
+    expect(panel().querySelectorAll('ul')).toHaveLength(1)
   })
 })
 
@@ -689,6 +957,7 @@ describe('Apagar registro (AA10)', () => {
 describe('Identificar espécie: where it is offered', () => {
   test('every capture row of two cycles, and no other row', async () => {
     await inHistory((store) => confirmedSite(store, TWO_CYCLES))
+    expandCycles()
 
     expect(rowsWithIdentify()).toEqual(['Captura · 07/11, 10:00 · Jataí', 'Captura · 04/11, 10:00'])
   })
@@ -698,6 +967,8 @@ describe('Identificar espécie: where it is offered', () => {
     ['ARMED again in a new cycle', TWO_CYCLES.slice(0, 4), 'Armada · desde 06/11'],
   ])('a capture of an earlier cycle, the site %s', async (_name, events, status) => {
     await inHistory((store) => confirmedSite(store, events))
+    // EMPTY: the cycle is already open (GG2 of slice F5-2d); ARMED: it opens on a tap.
+    expandCycles()
 
     expect(within(panel()).getByText(status)).toBeTruthy()
     expect(rowsWithIdentify()).toEqual(['Captura · 04/11, 10:00'])
@@ -736,6 +1007,8 @@ describe('Identificar espécie: the chip and the picker', () => {
 
   async function opened(prepare: (store: LocalStore) => Promise<void> = (store) => confirmedSite(store, TWO_CYCLES, SPECIES)) {
     const t = await inHistory(prepare)
+    // The older capture is in a past cycle: its line opens on a tap (AA16 of slice F5-2d).
+    expandCycles()
     const row = await older()
     const chip = identifyButton(row)
     if (chip === null) throw new Error('no chip')
@@ -891,11 +1164,13 @@ describe('Identificar espécie: the chip and the picker', () => {
 
 describe('one action per row (CC1)', () => {
   // TWO_CYCLES: two capture rows without an identification, each with the trash and the chip.
+  // The older is in a past cycle, so each test taps its line open first (AA16 of slice F5-2d).
   const older = () => historyRow('Captura · 04/11, 10:00')
   const newer = () => historyRow('Captura · 07/11, 10:00 · Jataí')
 
   test('the delete being confirmed hides that row\'s chip; Cancelar brings it back; the other capture keeps its own', async () => {
     await inHistory((store) => confirmedSite(store, TWO_CYCLES, SPECIES))
+    expandCycles()
     const row = await older()
     const other = await newer()
 
@@ -915,6 +1190,7 @@ describe('one action per row (CC1)', () => {
     ['Cancelar', (row) => fireEvent.click(within(row).getByRole('button', { name: ptBR.projects.cancel }))],
   ])('the picker open hides that row\'s trash; %s brings it back', async (_name, close) => {
     await inHistory((store) => confirmedSite(store, TWO_CYCLES, SPECIES))
+    expandCycles()
     const row = await older()
     const other = await newer()
     const chip = identifyButton(row)
@@ -935,6 +1211,7 @@ describe('one action per row (CC1)', () => {
 
   test("a delete that comes back 'invalidSequence': the alert, the trash and the chip again", async () => {
     const { voidEvent } = await inHistory((store) => confirmedSite(store, TWO_CYCLES, SPECIES))
+    expandCycles()
     voidEvent.mockResolvedValue('invalidSequence')
     const row = await older()
 
@@ -951,6 +1228,7 @@ describe('one action per row (CC1)', () => {
     ['the picker open', (row) => fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.identifyAction }))],
   ])('%s, then a site rejection arrives and is discarded: the row has the idle trash and the chip again', async (_name, start) => {
     const { store } = await inHistory((store) => confirmedSite(store, TWO_CYCLES, SPECIES))
+    expandCycles()
     const row = await older()
     start(row)
 
@@ -980,6 +1258,7 @@ describe('one action per row (CC1)', () => {
 
   test('a queued identification with the real commands: the row keeps the trash, without the chip', async () => {
     await inHistory((store) => confirmedSite(store, TWO_CYCLES, SPECIES), { commands: realCommands })
+    expandCycles()
     const row = await older()
 
     fireEvent.click(within(row).getByRole('button', { name: ptBR.sites.identifyAction }))

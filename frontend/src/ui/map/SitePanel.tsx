@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { cyclesOf, type BaitSiteCycle, type CycleEnd } from '../../core/baitSiteCycles'
 import { isIdentified, recordableEventTypes, type RecordableType } from '../../core/baitSiteRules'
-import { statusAfter } from '../../core/baitSiteStateMachine'
+import { statusAfter, type BaitSiteStatus } from '../../core/baitSiteStateMachine'
 import type { LocalCommands } from '../../core/localCommands'
 import type { BaitSiteView, EventView, ProjectListEntry } from '../../core/localMerge'
 import type { LocalSession } from '../../core/localSession'
@@ -8,7 +9,7 @@ import type { LocalSpecies } from '../../core/localStore'
 import { ptBR } from '../i18n/pt-BR'
 import IdentifyActions from '../IdentifyActions'
 import RejectionActions from '../RejectionActions'
-import { eventLines, rejectionText, siteSummary } from '../siteText'
+import { cycleLines, eventLines, rejectionText, siteSummary } from '../siteText'
 import StatusMark from '../StatusMark'
 import { STATUS_MARK_MODIFIER } from '../statusMarkModifier'
 import VoidActions from '../VoidActions'
@@ -26,7 +27,9 @@ import { Chevron, CloseIcon } from './StackPanel'
 //   only the last one while a rejection is shown, EE5) and, at the foot, "Ver histórico
 //   completo";
 // - history (AA3): the title, the status and the rejection stay at the top and only the
-//   timeline of every record scrolls, each row with the trash button (AA10) and, on a capture
+//   timeline scrolls: the records of the current cycle, then each past cycle as one line that
+//   a tap opens on its records (AA16 of slice F5-2d, CycleHistory; an invalid history keeps the
+//   plain list of every record). Each record row has the trash button (AA10) and, on a capture
 //   without a valid identification, "Identificar espécie" (N1). Deleting and identifying happen only here (AA4). A row shows one action at a
 //   time (CC1): while one is under way, the other is hidden on that row;
 // - record (slice F5-2b, C2-b and AA6): the form for one type (RecordForm) in the same box;
@@ -72,6 +75,11 @@ interface SitePanelProps {
   panelRef?: Ref<HTMLElement>
 }
 
+/** The full history's dot: the status mark at 16 px, or a small grey dot when there is no status. */
+function HistoryMark({ status }: { status: BaitSiteStatus | null }) {
+  return status === null ? <span className="history__dot-neutral" /> : <span className={`status-mark ${STATUS_MARK_MODIFIER[status]}`} />
+}
+
 /**
  * One record of the timeline: a dot for the status the record leaves the site in (a small grey
  * dot when it changes none), joined to the next row by a line, then its two lines of text.
@@ -101,16 +109,11 @@ function HistoryRow({
   // A rejection or an invalid history hides the component without its handlers running: the row
   // forgets the action instead of leaving the other one hidden.
   if ((active === 'void' && !canVoid) || (active === 'identify' && !showsIdentify)) setActive(null)
-  const status = statusAfter(event.type)
   const { title, detail } = eventLines(site, event, species)
   return (
     <li className="history__row">
       <div className="history__dot" aria-hidden="true">
-        {status === null ? (
-          <span className="history__dot-neutral" />
-        ) : (
-          <span className={`status-mark ${STATUS_MARK_MODIFIER[status]}`} />
-        )}
+        <HistoryMark status={statusAfter(event.type)} />
         {!last && <span className="history__line" />}
       </div>
       <div className="history__body">
@@ -125,6 +128,136 @@ function HistoryRow({
             onIdentify={onIdentify}
             onActiveChange={(on) => setActive(on ? 'identify' : null)}
           />
+        )}
+      </div>
+    </li>
+  )
+}
+
+/** One record of the full history as a row, with its actions; last: no line under its dot. */
+type RenderRecord = (event: EventView, last: boolean) => ReactNode
+
+/**
+ * The full history grouped by cycle (AA16 of slice F5-2d), for a valid history with at least one
+ * record (cyclesOf neither null nor empty). In one list, the only scroller: the open cycle's
+ * records, newest first, as before; then, when there is one and past cycles too, "Ciclos
+ * anteriores"; then each closed cycle, newest first, as one line (CycleRow). cyclesOf gives them
+ * oldest first: reversed here, never sorted.
+ *
+ * Which lines are open lives here (GG3), keyed by the id of the cycle's INSTALLED, which a sync
+ * does not change. Mounted only in the history, so leaving it forgets them, and coming back starts
+ * again from GG2: with no open cycle, the most recent closed one starts open, else none. Set once,
+ * on mount: a sync that changes the cycles meanwhile does not apply the rule again (an id that is
+ * gone just stays in the set, harmless).
+ */
+function CycleHistory({
+  site,
+  cycles,
+  species,
+  record,
+}: {
+  site: BaitSiteView
+  cycles: readonly BaitSiteCycle[]
+  species: readonly LocalSpecies[]
+  record: RenderRecord
+}) {
+  // Only the latest cycle can be open (cyclesOf).
+  const latest = cycles.at(-1)
+  const open = latest !== undefined && latest.end === null ? latest : null
+  const closed = open === null ? cycles : cycles.slice(0, -1)
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => {
+    const newest = closed.at(-1)
+    return new Set(open === null && newest !== undefined ? [newest.installed.id] : [])
+  })
+
+  function toggle(id: string) {
+    setExpanded((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const openRecords = open?.events.toReversed() ?? []
+  const closedNewestFirst = closed.toReversed()
+  return (
+    <ul className="history">
+      {openRecords.map((event, index) => record(event, index === openRecords.length - 1))}
+      {open !== null && closed.length > 0 && (
+        <li key="previous-cycles" className="history__subtitle">
+          <h4>{ptBR.sites.previousCycles}</h4>
+        </li>
+      )}
+      {closedNewestFirst.map((cycle, index) =>
+        cycle.end === null ? null : (
+          <CycleRow
+            key={cycle.installed.id}
+            site={site}
+            cycle={cycle}
+            end={cycle.end}
+            species={species}
+            expanded={expanded.has(cycle.installed.id)}
+            last={index === closedNewestFirst.length - 1}
+            onToggle={() => toggle(cycle.installed.id)}
+            record={record}
+          />
+        ),
+      )}
+    </ul>
+  )
+}
+
+/**
+ * A closed cycle as one row of the history's timeline (AA16, GG4, GG5 of slice F5-2d): the dot of
+ * the status its end left the site in, then one button with how it ended and its last capture, and
+ * a chevron. Open, its records under the button, newest first, as the history's rows (with the
+ * trash and "Identificar espécie"). The line under the dot is dashed while closed (none on the
+ * list's last row), solid while open, down to its records.
+ */
+function CycleRow({
+  site,
+  cycle,
+  end,
+  species,
+  expanded,
+  last,
+  onToggle,
+  record,
+}: {
+  site: BaitSiteView
+  cycle: BaitSiteCycle
+  end: CycleEnd
+  species: readonly LocalSpecies[]
+  expanded: boolean
+  last: boolean
+  onToggle: () => void
+  record: RenderRecord
+}) {
+  const { title, detail } = cycleLines(site, cycle, end, species)
+  const records = cycle.events.toReversed()
+  return (
+    <li className="history__cycle">
+      <div className="history__dot" aria-hidden="true">
+        <HistoryMark status={statusAfter(end.type)} />
+        {expanded ? <span className="history__line" /> : !last && <span className="history__line history__line--dashed" />}
+      </div>
+      <div className="history__cycle-body">
+        {/* Its name is its text; the space between the two parts is for a screen reader, as in
+            the compact rows (the flex column skips it). */}
+        <button type="button" className="history__cycle-toggle" aria-expanded={expanded} onClick={onToggle}>
+          <span className="history__cycle-text">
+            <span className="history__cycle-title">{title}</span>{' '}
+            <span className="history__cycle-detail">{detail}</span>
+          </span>
+          <span className="history__cycle-chevron">
+            <Chevron />
+          </span>
+        </button>
+        {expanded && (
+          <ul className="history__cycle-records">
+            {records.map((event, index) => record(event, index === records.length - 1))}
+          </ul>
         )}
       </div>
     </li>
@@ -371,8 +504,33 @@ function SitePanel({
   )
 
   if (mode.kind === 'history') {
-    // Newest first: the view is in history order, so reversed, never sorted.
+    // Newest first: the view is in history order, so reversed, never sorted. The same for the
+    // cycles (cyclesOf gives them in history order) and for each cycle's records (CycleHistory).
+    // null for an invalid history: the plain list of every record, as before the cycles (AA16).
     const history = site.events.toReversed()
+    const cycles = cyclesOf(site)
+    // One record row, in the plain list or in a cycle, with the same actions.
+    const record: RenderRecord = (event, last) => (
+      <HistoryRow
+        key={event.id}
+        site={site}
+        event={event}
+        species={species}
+        last={last}
+        canVoid={canVoid}
+        canIdentify={canIdentify}
+        // site, not a copy from when the row appeared: the view as it is at the tap (N5).
+        onVoid={() => commands.voidEvent(projectId, site, event.id)}
+        onIdentify={(speciesId) =>
+          commands.recordEvent(projectId, site, {
+            type: 'IDENTIFIED',
+            speciesId,
+            identifiedEventId: event.id,
+            occurredAt: null,
+          })
+        }
+      />
+    )
     return (
       <section ref={panelRef} className="site-panel site-panel--history" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
         {content(
@@ -381,30 +539,10 @@ function SitePanel({
             <h3 className="site-panel__heading">{ptBR.sites.historyHeading}</h3>
             {history.length === 0 ? (
               <p className="site-panel__empty">{ptBR.sites.emptyHistory}</p>
+            ) : cycles === null ? (
+              <ul className="history">{history.map((event, index) => record(event, index === history.length - 1))}</ul>
             ) : (
-              <ul className="history">
-                {history.map((event, index) => (
-                  <HistoryRow
-                    key={event.id}
-                    site={site}
-                    event={event}
-                    species={species}
-                    last={index === history.length - 1}
-                    canVoid={canVoid}
-                    canIdentify={canIdentify}
-                    // site, not a copy from when the row appeared: the view as it is at the tap (N5).
-                    onVoid={() => commands.voidEvent(projectId, site, event.id)}
-                    onIdentify={(speciesId) =>
-                      commands.recordEvent(projectId, site, {
-                        type: 'IDENTIFIED',
-                        speciesId,
-                        identifiedEventId: event.id,
-                        occurredAt: null,
-                      })
-                    }
-                  />
-                ))}
-              </ul>
+              <CycleHistory site={site} cycles={cycles} species={species} record={record} />
             )}
           </>,
         )}
