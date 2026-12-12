@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, type AnimationEvent, type KeyboardEvent } from 'react'
 import type { BaitSiteStatus } from '../core/baitSiteStateMachine'
 import { ptBR } from './i18n/pt-BR'
 import { CloseIcon } from './icons'
@@ -6,9 +6,12 @@ import { STATUS_MARK_MODIFIER } from './statusMarkModifier'
 
 // The Lista's filter (decisions II6 and II11 of slice F5-3b): a panel from the bottom, over the
 // bar, with one option per status and its count. Choosing one closes it; the X, Escape and a tap
-// on the dim backdrop close it with nothing changed. The caller gives the focus back to the
-// filter button on every close. No focus trap: one user, on an iPhone, where the backdrop
-// already takes every tap outside the panel.
+// on the dim backdrop close it with nothing changed. When motion is allowed (JJ2 of slice F5-3c)
+// it slides up on open and, on every way out, first slides back down while the backdrop fades:
+// the caller sets closing, and this panel calls onClosed once the slide has ended (or after a
+// fallback timer); only then does the caller unmount it, apply the chosen filter and give the
+// focus back to the filter button, as on every close. No focus trap: one user, on an iPhone,
+// where the backdrop already takes every tap outside the panel.
 
 /** "Todas", or one status. */
 export type StatusFilter = 'ALL' | BaitSiteStatus
@@ -25,6 +28,23 @@ interface StatusFilterPanelProps {
   onChoose: (filter: StatusFilter) => void
   /** The X, Escape and the backdrop. */
   onClose: () => void
+  /** Sliding out (JJ2): the caller ignores every choice and close while it is true. */
+  closing: boolean
+  /** The slide out has ended: called once per closing. */
+  onClosed: () => void
+}
+
+/**
+ * The slide out lasts 200 ms (filter-panel-out in styles.css). animationend can be missed (the
+ * app sent to the background mid-slide), so the panel is closed after this anyway.
+ */
+const CLOSING_FALLBACK_MS = 300
+
+/** Runs run unless done says it already ran. */
+function runOnce(done: { current: boolean }, run: () => void) {
+  if (done.current) return
+  done.current = true
+  run()
 }
 
 /** "Todas": a 2 × 2 grid of four dots in the statuses' colours. Decorative. */
@@ -48,14 +68,35 @@ function CheckIcon() {
   )
 }
 
-function StatusFilterPanel({ total, byStatus, selected, onChoose, onClose }: StatusFilterPanelProps) {
+function StatusFilterPanel({ total, byStatus, selected, onChoose, onClose, closing, onClosed }: StatusFilterPanelProps) {
   const titleId = useId()
   const titleRef = useRef<HTMLHeadingElement>(null)
+  // The latest onClosed, for the timer started when closing turned true.
+  const onClosedRef = useRef(onClosed)
+  const closedRef = useRef(false)
 
   // On open, focus goes to the title, so a screen reader reads what opened (as StackPanel's).
   useEffect(() => {
     titleRef.current?.focus()
   }, [])
+
+  useEffect(() => {
+    onClosedRef.current = onClosed
+  })
+
+  // The fallback (JJ2): cleared on unmount, which onClosed causes when animationend came first.
+  useEffect(() => {
+    if (!closing) return
+    const timer = setTimeout(() => runOnce(closedRef, () => onClosedRef.current()), CLOSING_FALLBACK_MS)
+    return () => clearTimeout(timer)
+  }, [closing])
+
+  // Only the section's own slide: the children's animations bubble up to it too, and the slide
+  // up on open ends here as well.
+  function handleAnimationEnd(event: AnimationEvent) {
+    if (event.target !== event.currentTarget || !closing) return
+    runOnce(closedRef, onClosed)
+  }
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.key !== 'Escape') return
@@ -85,8 +126,15 @@ function StatusFilterPanel({ total, byStatus, selected, onChoose, onClose }: Sta
   return (
     <>
       {/* Over the whole screen, the bar included; a tap on it closes, like the X. */}
-      <div className="filter-backdrop" aria-hidden="true" onClick={onClose} />
-      <section role="dialog" aria-modal="true" aria-labelledby={titleId} className="filter-panel" onKeyDown={handleKeyDown}>
+      <div className={closing ? 'filter-backdrop filter-backdrop--closing' : 'filter-backdrop'} aria-hidden="true" onClick={onClose} />
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className={closing ? 'filter-panel filter-panel--closing' : 'filter-panel'}
+        onKeyDown={handleKeyDown}
+        onAnimationEnd={handleAnimationEnd}
+      >
         <div className="filter-panel__handle" aria-hidden="true" />
         <div className="filter-panel__header">
           <h2 ref={titleRef} id={titleId} className="filter-panel__title" tabIndex={-1}>

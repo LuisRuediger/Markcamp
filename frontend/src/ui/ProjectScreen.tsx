@@ -1,10 +1,11 @@
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import type { BaitSiteView, ProjectListEntry, ProjectView } from '../core/localMerge'
 import type { LocalSession } from '../core/localSession'
 import type { LocalSpecies, Observable } from '../core/localStore'
 import { projectStats, type ProjectStats } from '../core/projectStats'
 import { ptBR } from './i18n/pt-BR'
 import { CloseIcon, FunnelIcon } from './icons'
+import { prefersMotion } from './motion'
 import ProjectHeader from './ProjectHeader'
 import RejectionActions from './RejectionActions'
 import SiteRow from './SiteRow'
@@ -12,6 +13,7 @@ import { rejectionText } from './siteText'
 import { speciesTally } from './speciesTally'
 import StatusFilterPanel, { type StatusFilter } from './StatusFilterPanel'
 import { STATUS_MARK_MODIFIER } from './statusMarkModifier'
+import { useScrolledUnder } from './useScrolledUnder'
 
 // One project's bait sites (decision K3 of slice F3-2), the "Lista" of the bottom bar, and the
 // screen to post on Instagram (slice F5-3b; the map is never posted: it shows where each bait
@@ -27,6 +29,12 @@ import { STATUS_MARK_MODIFIER } from './statusMarkModifier'
 // filter button where the map has the compass (II11), and the project's numbers, always of every
 // site, whatever the filter (II9). The filter lives only here, in memory: it is back to "Todas"
 // whenever the Lista is opened again (II6).
+//
+// Motion (slice F5-3c), none for whoever asked the system for less: the list goes behind the
+// numbers card, which takes a shadow while it does (JJ1-e, JJ6); the filter panel slides up and
+// back down, and a chosen filter is applied once it is gone (JJ2); then the rows come in one
+// after the other (JJ3), never when the Lista opens: the post's screenshot must not catch a
+// half-faded row.
 
 interface ProjectScreenProps {
   /** From the local session's per-project cache: the same object while the session lasts. */
@@ -35,6 +43,9 @@ interface ProjectScreenProps {
   /** A site's row: the map, with that site's panel open. */
   onOpenSite: (baitSiteId: string) => void
 }
+
+/** The cascade's last step (JJ3): the rows after the ninth come in with it. */
+const MAX_CASCADE_STEP = 8
 
 /** The project's numbers card: in the field, captures so far, captures by species. */
 function StatsCard({ stats, species }: { stats: ProjectStats; species: readonly LocalSpecies[] }) {
@@ -79,39 +90,75 @@ interface ProjectListProps {
 function ProjectList({ project, baitSites, species, local, onOpenSite }: ProjectListProps) {
   const [filter, setFilter] = useState<StatusFilter>('ALL')
   const [filterOpen, setFilterOpen] = useState(false)
+  // The panel is sliding out (JJ2); the filter chosen in it waits here until it is gone.
+  const [closing, setClosing] = useState(false)
+  const pendingFilter = useRef<StatusFilter | null>(null)
+  // The filter has changed at least once in this list's life: the rows cascade in from then on
+  // (JJ3), never on the first render.
+  const [filterChanged, setFilterChanged] = useState(false)
   const filterButton = useRef<HTMLButtonElement>(null)
+  // At the document's top: out of the viewport once the list goes behind the numbers (JJ6).
+  const sentinel = useRef<HTMLDivElement>(null)
+  const scrolledUnder = useScrolledUnder(sentinel)
 
   // Always every site of the project, never the filtered ones (II9).
   const stats = projectStats(baitSites)
   // In the view's order (id = creation order): filtered, never sorted here.
   const shown = baitSites.filter((site) => isShown(site, filter))
 
-  // Every way out of the panel gives the focus back to the button that opened it.
-  function closeFilter() {
-    setFilterOpen(false)
+  function focusFilterButton() {
     filterButton.current?.focus({ preventScroll: true })
   }
 
-  function chooseFilter(next: StatusFilter) {
+  // Choosing the selected one again changes nothing, so no cascade.
+  function applyFilter(next: StatusFilter) {
+    if (next === filter) return
     setFilter(next)
-    closeFilter()
+    setFilterChanged(true)
+  }
+
+  // Every way out of the panel (with a choice, or none) gives the focus back to the button that
+  // opened it. With motion, the panel slides out first and finishPanelClose does the rest; a
+  // second way out during the slide (another tap on the backdrop, Escape, an option) does nothing.
+  function closeFilter(next?: StatusFilter) {
+    if (closing) return
+    if (!prefersMotion()) {
+      if (next !== undefined) applyFilter(next)
+      setFilterOpen(false)
+      focusFilterButton()
+      return
+    }
+    pendingFilter.current = next ?? null
+    setClosing(true)
+  }
+
+  // The panel has slid out: the list changes now, not under it.
+  function finishPanelClose() {
+    const next = pendingFilter.current
+    pendingFilter.current = null
+    if (next !== null) applyFilter(next)
+    setClosing(false)
+    setFilterOpen(false)
+    focusFilterButton()
   }
 
   // The line and its button go away with the filter: the focus goes to the filter button.
   function clearFilter() {
-    setFilter('ALL')
-    filterButton.current?.focus({ preventScroll: true })
+    applyFilter('ALL')
+    focusFilterButton()
   }
 
   function renderList() {
     if (baitSites.length === 0) return <p>{ptBR.sites.empty}</p>
     // The chosen status has no site left (a sync changed them): the filter stays, said so.
     if (shown.length === 0) return <p>{ptBR.sites.filterEmpty}</p>
+    // Keyed by the filter: a new list per filter, so the cascade runs again (JJ3). It also
+    // remounts the rows: a "Descartar" confirmation left open in one closes on a filter change.
     return (
-      <ul className="card site-list">
-        {shown.map((site) => (
+      <ul key={`list-${filter}`} className={filterChanged ? 'card site-list site-list--enter' : 'card site-list'}>
+        {shown.map((site, index) => (
           // The rejection box is a sibling of the row's button, not inside it.
-          <li key={site.id}>
+          <li key={site.id} style={{ '--i': Math.min(index, MAX_CASCADE_STEP) } as CSSProperties}>
             <SiteRow site={site} onOpen={() => onOpenSite(site.id)} />
             {site.rejection !== null && (
               <div className="alert-box alert-box--actions site-list__rejection">
@@ -126,7 +173,8 @@ function ProjectList({ project, baitSites, species, local, onOpenSite }: Project
 
   return (
     <>
-      <div className="project-top">
+      <div ref={sentinel} className="project-top__sentinel" aria-hidden="true" />
+      <div className={scrolledUnder ? 'project-top project-top--under' : 'project-top'}>
         <div className="project-top__row">
           <header className="app-header project-top__header">
             <ProjectHeader projectName={project.name} siteCount={baitSites.length} />
@@ -142,7 +190,8 @@ function ProjectList({ project, baitSites, species, local, onOpenSite }: Project
             onClick={() => setFilterOpen(true)}
           >
             <FunnelIcon />
-            {filter !== 'ALL' && <span className={`filter-button__dot ${STATUS_MARK_MODIFIER[filter]}`} aria-hidden="true" />}
+            {/* Keyed by the filter, like the line: it pops in again when one status replaces another (JJ4). */}
+            {filter !== 'ALL' && <span key={filter} className={`filter-button__dot ${STATUS_MARK_MODIFIER[filter]}`} aria-hidden="true" />}
           </button>
         </div>
         <StatsCard stats={stats} species={species} />
@@ -156,7 +205,9 @@ function ProjectList({ project, baitSites, species, local, onOpenSite }: Project
         </div>
       )}
       {filter !== 'ALL' && (
-        <div className="list-filter">
+        // Keyed by the filter (JJ4): it drops in again when one status replaces another. Its key
+        // is not the list's: both are children of the same fragment.
+        <div key={`line-${filter}`} className="list-filter">
           <h2 className="list-filter__title">
             <span className={`status-mark ${STATUS_MARK_MODIFIER[filter]}`} aria-hidden="true" />
             {ptBR.sites.statusPlural[filter]} · {shown.length}
@@ -169,7 +220,15 @@ function ProjectList({ project, baitSites, species, local, onOpenSite }: Project
       )}
       {renderList()}
       {filterOpen && (
-        <StatusFilterPanel total={baitSites.length} byStatus={stats.byStatus} selected={filter} onChoose={chooseFilter} onClose={closeFilter} />
+        <StatusFilterPanel
+          total={baitSites.length}
+          byStatus={stats.byStatus}
+          selected={filter}
+          onChoose={closeFilter}
+          onClose={() => closeFilter()}
+          closing={closing}
+          onClosed={finishPanelClose}
+        />
       )}
     </>
   )

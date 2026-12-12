@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import type { BaitSiteEventType } from '../core/baitSiteStateMachine'
 import { createFakeLocalStore } from '../core/fakeLocalStore'
 import { toHistoryInstant, type HistoryInstant } from '../core/historyOrder'
@@ -574,5 +574,277 @@ describe('header, numbers and filter (slice F5-3b)', () => {
       .filter((button) => button.hasAttribute('aria-pressed'))
     expect(options.map((button) => button.textContent)).toEqual(['Todas 0'])
     expect(options.map((button) => button.getAttribute('aria-pressed'))).toEqual(['true'])
+  })
+})
+
+describe('motion (slice F5-3c)', () => {
+  /** A matchMedia where only "(prefers-reduced-motion: no-preference)" matches: motion allowed. */
+  function allowMotion() {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      media,
+      matches: media === '(prefers-reduced-motion: no-preference)',
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+  }
+
+  /** An IntersectionObserver the test drives, for useScrolledUnder's sentinel. */
+  class FakeIntersectionObserver {
+    static instances: FakeIntersectionObserver[] = []
+    readonly observed: Element[] = []
+    private readonly callback: IntersectionObserverCallback
+    constructor(callback: IntersectionObserverCallback) {
+      this.callback = callback
+      FakeIntersectionObserver.instances.push(this)
+    }
+    observe(element: Element) {
+      this.observed.push(element)
+    }
+    disconnect() {}
+    report(isIntersecting: boolean) {
+      const entry = { isIntersecting, target: this.observed[0] } as IntersectionObserverEntry
+      act(() => this.callback([entry], this as unknown as IntersectionObserver))
+    }
+  }
+
+  afterEach(() => {
+    FakeIntersectionObserver.instances = []
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  /** Twelve sites, "Isca 1" to "Isca 12": 3, 6, 9 and 12 captured, the others armed. */
+  async function twelveSites(store: LocalStore) {
+    const ids = Array.from({ length: 12 }, (_, index) => index + 1)
+    await confirmedProject(
+      store,
+      ids.map((n) => site(`s-${String(n).padStart(2, '0')}`, `Isca ${n}`)),
+      ids.flatMap((n) => {
+        const id = `s-${String(n).padStart(2, '0')}`
+        const installed = event(`${id}-a`, id, 'INSTALLED', local(11, 1))
+        return n % 3 === 0 ? [installed, event(`${id}-b`, id, 'CAPTURED', local(11, 2))] : [installed]
+      }),
+    )
+  }
+
+  const filterButton = () => screen.getByRole('button', { name: /^Filtrar iscas/ })
+  const dialog = () => screen.queryByRole('dialog', { name: ptBR.sites.filterTitle })
+  const backdrop = () => document.querySelector('.filter-backdrop')
+  // The site list by its class: the open panel has a list too.
+  function siteList(): HTMLElement {
+    const list = document.querySelector<HTMLElement>('.site-list')
+    if (list === null) throw new Error('no site list')
+    return list
+  }
+  const rowNames = () => within(siteList()).getAllByRole('listitem').map((item) => item.querySelector('.site-row__name')?.textContent)
+
+  /**
+   * The panel's slide has ended. Not fireEvent.animationEnd: jsdom has no AnimationEvent, so
+   * React listens to the prefixed webkitAnimationEnd there (it listens to animationend in a
+   * browser that has AnimationEvent).
+   */
+  function slideEnded(element: Element) {
+    fireEvent(element, new Event('webkitAnimationEnd', { bubbles: true }))
+  }
+
+  function openFilter(): HTMLElement {
+    fireEvent.click(filterButton())
+    const found = dialog()
+    if (found === null) throw new Error('no dialog')
+    return found
+  }
+
+  function closeButton(panel: HTMLElement): HTMLElement {
+    return within(panel).getByRole('button', { name: ptBR.sites.filterClose })
+  }
+
+  const ALL_TWELVE = Array.from({ length: 12 }, (_, index) => `Isca ${index + 1}`)
+
+  test('(m1) motion allowed: the X slides the panel out first; it is gone at animationend, the focus back on the button', async () => {
+    allowMotion()
+    await setup(twelveSites)
+    await screen.findByText('Isca 1')
+    const panel = openFilter()
+
+    fireEvent.click(closeButton(panel))
+
+    expect(dialog()).toBe(panel)
+    expect(panel.classList.contains('filter-panel--closing')).toBe(true)
+    expect(backdrop()?.classList.contains('filter-backdrop--closing')).toBe(true)
+    expect(filterButton().getAttribute('aria-expanded')).toBe('true')
+
+    slideEnded(panel)
+
+    expect(dialog()).toBeNull()
+    expect(backdrop()).toBeNull()
+    expect(filterButton().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(filterButton())
+  })
+
+  test("(m1) an animationend from inside the panel does not close it", async () => {
+    allowMotion()
+    await setup(twelveSites)
+    await screen.findByText('Isca 1')
+    const panel = openFilter()
+    fireEvent.click(closeButton(panel))
+
+    slideEnded(within(panel).getByRole('heading', { name: ptBR.sites.filterTitle }))
+
+    expect(dialog()).toBe(panel)
+  })
+
+  test('(m2) the chosen filter is applied once the panel is gone, not under it', async () => {
+    allowMotion()
+    await setup(twelveSites)
+    await screen.findByText('Isca 1')
+    const panel = openFilter()
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Capturadas 4' }))
+
+    expect(dialog()).toBe(panel)
+    expect(rowNames()).toEqual(ALL_TWELVE)
+    expect(document.querySelector('.list-filter')).toBeNull()
+    expect(filterButton().getAttribute('aria-label')).toBe(ptBR.sites.filter)
+
+    slideEnded(panel)
+
+    expect(dialog()).toBeNull()
+    expect(rowNames()).toEqual(['Isca 3', 'Isca 6', 'Isca 9', 'Isca 12'])
+    expect(screen.getByRole('heading', { level: 2, name: 'Capturadas · 4' })).toBeTruthy()
+    expect(document.activeElement).toBe(filterButton())
+  })
+
+  test('(m3) no animationend: the panel is gone after 300 ms anyway, the filter applied', async () => {
+    allowMotion()
+    await setup(twelveSites)
+    await screen.findByText('Isca 1')
+    vi.useFakeTimers()
+    const panel = openFilter()
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Capturadas 4' }))
+    act(() => vi.advanceTimersByTime(299))
+
+    expect(dialog()).toBe(panel)
+    expect(rowNames()).toEqual(ALL_TWELVE)
+
+    act(() => vi.advanceTimersByTime(1))
+
+    expect(dialog()).toBeNull()
+    expect(rowNames()).toEqual(['Isca 3', 'Isca 6', 'Isca 9', 'Isca 12'])
+    expect(document.activeElement).toBe(filterButton())
+  })
+
+  test('(m4) while sliding out, the backdrop, Escape and the options do nothing; the close runs once', async () => {
+    allowMotion()
+    await setup(twelveSites)
+    await screen.findByText('Isca 1')
+    vi.useFakeTimers()
+    const focus = vi.spyOn(filterButton(), 'focus')
+    const panel = openFilter()
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Capturadas 4' }))
+    fireEvent.click(backdrop() as Element)
+    fireEvent.keyDown(within(panel).getByRole('heading', { name: ptBR.sites.filterTitle }), { key: 'Escape' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Armadas 8' }))
+
+    expect(dialog()).toBe(panel)
+    expect(panel.classList.contains('filter-panel--closing')).toBe(true)
+    expect(rowNames()).toEqual(ALL_TWELVE)
+    expect(focus).not.toHaveBeenCalled()
+
+    slideEnded(panel)
+    act(() => vi.advanceTimersByTime(1000))
+
+    expect(dialog()).toBeNull()
+    expect(rowNames()).toEqual(['Isca 3', 'Isca 6', 'Isca 9', 'Isca 12'])
+    expect(focus).toHaveBeenCalledTimes(1)
+  })
+
+  test('(m5) no matchMedia (jsdom): the X closes at once, never sliding out', async () => {
+    expect(typeof window.matchMedia).toBe('undefined')
+    await setup(twelveSites)
+    await screen.findByText('Isca 1')
+    const panel = openFilter()
+
+    fireEvent.click(closeButton(panel))
+
+    expect(dialog()).toBeNull()
+    expect(backdrop()).toBeNull()
+    expect(panel.classList.contains('filter-panel--closing')).toBe(false)
+    expect(document.activeElement).toBe(filterButton())
+  })
+
+  test('(m6) the rows cascade in only after a filter change: a new list each time, each row its step, capped at 8', async () => {
+    await setup(twelveSites)
+    await screen.findByText('Isca 1')
+    const opened = siteList()
+    expect(opened.classList.contains('site-list--enter')).toBe(false)
+
+    fireEvent.click(within(openFilter()).getByRole('button', { name: 'Capturadas 4' }))
+
+    const captured = siteList()
+    expect(captured).not.toBe(opened)
+    expect(captured.classList.contains('site-list--enter')).toBe(true)
+    expect(within(captured).getAllByRole('listitem').map((item) => item.style.getPropertyValue('--i'))).toEqual(['0', '1', '2', '3'])
+
+    fireEvent.click(screen.getByRole('button', { name: ptBR.sites.clearFilterLabel }))
+
+    const all = siteList()
+    expect(all).not.toBe(captured)
+    expect(all.classList.contains('site-list--enter')).toBe(true)
+    expect(within(all).getAllByRole('listitem').map((item) => item.style.getPropertyValue('--i'))).toEqual([
+      '0', '1', '2', '3', '4', '5', '6', '7', '8', '8', '8', '8',
+    ])
+  })
+
+  test('(m6) choosing the selected filter again: the same list, no cascade', async () => {
+    await setup(twelveSites)
+    await screen.findByText('Isca 1')
+    const opened = siteList()
+
+    fireEvent.click(within(openFilter()).getByRole('button', { name: 'Todas 12' }))
+
+    expect(siteList()).toBe(opened)
+    expect(opened.classList.contains('site-list--enter')).toBe(false)
+  })
+
+  test('(m7) Capturadas swapped for Armadas: a new dot and a new filter line', async () => {
+    await setup(twelveSites)
+    await screen.findByText('Isca 1')
+    fireEvent.click(within(openFilter()).getByRole('button', { name: 'Capturadas 4' }))
+    const dot = filterButton().querySelector('.filter-button__dot')
+    const line = document.querySelector('.list-filter')
+    expect(dot?.classList.contains('status-mark--captured')).toBe(true)
+    expect(line).not.toBeNull()
+
+    fireEvent.click(within(openFilter()).getByRole('button', { name: 'Armadas 8' }))
+
+    const nextDot = filterButton().querySelector('.filter-button__dot')
+    const nextLine = document.querySelector('.list-filter')
+    expect(nextDot?.classList.contains('status-mark--armed')).toBe(true)
+    expect(nextDot).not.toBe(dot)
+    expect(nextLine?.textContent).toContain('Armadas · 8')
+    expect(nextLine).not.toBe(line)
+  })
+
+  test('(m8) the sentinel: first in the main, hidden; while it is out of the viewport the top is --under', async () => {
+    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
+    await setup(twelveSites)
+    await screen.findByText('Isca 1')
+    const sentinel = screen.getByRole('main').firstElementChild
+    const top = document.querySelector('.project-top')
+    const observer = FakeIntersectionObserver.instances[0]
+    if (observer === undefined || top === null) throw new Error('no observer or no top')
+
+    expect(sentinel?.classList.contains('project-top__sentinel')).toBe(true)
+    expect(sentinel?.getAttribute('aria-hidden')).toBe('true')
+    expect(observer.observed).toEqual([sentinel])
+    expect(top.classList.contains('project-top--under')).toBe(false)
+
+    observer.report(false)
+    expect(top.classList.contains('project-top--under')).toBe(true)
+
+    observer.report(true)
+    expect(top.classList.contains('project-top--under')).toBe(false)
   })
 })

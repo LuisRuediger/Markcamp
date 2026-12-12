@@ -1826,8 +1826,10 @@ main.page {
 /* The Lista (slices F5-3a and F5-3b), the screen to post. Its top is fixed while the list
    scrolls under it (II10): position sticky in the document's own scroll, not an inner scroll
    box, so the iPhone's tap on the status bar still goes to the top. The page's top padding moves
-   into the fixed block, so nothing scrolls above it. No shadow under it once scrolled: that
-   needs a scroll listener. The map's 12 px gutters on both sides, and no 24rem column: the
+   into the fixed block, so nothing scrolls above it. The numbers card takes a shadow while the
+   list is behind it (JJ6 of slice F5-3c): an IntersectionObserver on a sentinel tells when
+   (useScrolledUnder), called only as the sentinel leaves or comes back, not a scroll listener
+   running every frame. The map's 12 px gutters on both sides, and no 24rem column: the
    header card and the filter button sit exactly where the map's card and compass do, so nothing
    moves between Mapa and Lista, and everything under them lines up with the card's left and the
    button's right. Only the bottom padding stays .page's. */
@@ -1837,6 +1839,17 @@ main.page--fixed-top {
   padding-left: 12px;
 }
 
+/* The list goes behind the numbers card (JJ1-e of slice F5-3c). The block spans the page's whole
+   width (its -12 px margins over main's gutters, given back as padding), so nothing scrolls
+   through the 12 px strips beside it. It has no bottom padding: its bottom is the numbers card's
+   bottom, and the 12 px under the card are its margin, in the part that scrolls. Its background
+   stops 18 px (the card's corner radius) above that bottom, so a scrolling row goes behind the
+   card and shows only through its two rounded bottom corners: never cut in a straight line, as
+   it was 12 px under the card, and not at the card's edge either; the user found both odd. A
+   higher stop changes nothing on screen, the card is opaque. The two 12 px side strips keep
+   the background down to the block's bottom: the list card's own shadow, beside it, would
+   otherwise show there as a faint step at the stop. No fade and no mask: a 24 px fade under the
+   card was tried and rejected. The block's z-index paints the card over the rows. */
 .project-top {
   position: sticky;
   top: 0;
@@ -1844,9 +1857,25 @@ main.page--fixed-top {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  margin: 0 -12px 12px;
   /* The map's card and compass top (.map-header, .map-compass). */
-  padding: calc(12px + env(safe-area-inset-top)) 0 12px;
-  background: var(--color-bg);
+  padding: calc(12px + env(safe-area-inset-top)) 12px 0;
+  background:
+    linear-gradient(var(--color-bg), var(--color-bg)) top / 100% calc(100% - 18px) no-repeat,
+    linear-gradient(var(--color-bg), var(--color-bg)) left top / 12px 100% no-repeat,
+    linear-gradient(var(--color-bg), var(--color-bg)) right top / 12px 100% no-repeat;
+}
+
+/* useScrolledUnder's sentinel (JJ6): at the document's top, as tall as the block's bottom
+   margin, so it leaves the viewport exactly when the list reaches the card. It takes no room. */
+.project-top__sentinel {
+  height: 12px;
+  margin-bottom: -12px;
+}
+
+/* The list is behind the card (JJ6). */
+.project-top--under .project-stats {
+  box-shadow: 0 8px 18px rgba(22, 32, 26, 0.18);
 }
 
 /* The header card and the filter button, top-aligned, 12 px apart: the map's card and compass. */
@@ -2101,11 +2130,13 @@ main.page--fixed-top {
   height: 22px;
 }
 
-/* The list is the card, one SiteRow per site. */
+/* The list is the card, one SiteRow per site. Its overflow is clipped so a pressed row's
+   background (JJ5 of slice F5-3c) follows the card's rounded corners, as in the stack panel. */
 .site-list {
   margin: 0;
   padding: 0;
   list-style: none;
+  overflow: hidden;
 }
 
 .site-list > li + li {
@@ -2116,6 +2147,128 @@ main.page--fixed-top {
    + the 20 px mark + the 12 px gap). */
 .site-list__rejection {
   margin: 0 14px 14px 50px;
+}
+
+/* A designed answer to a tap (JJ5 of slice F5-3c), in place of iOS's grey tap highlight, only
+   where this look exists. Not motion: it stays with less motion asked. .site-row is the stack
+   panel's row too (HH1), so the map's stack panel presses the same way. */
+.site-row:active,
+.filter-option:active,
+.list-filter__clear:active {
+  background: var(--color-divider);
+}
+
+.site-row,
+.filter-option,
+.list-filter__clear,
+.filter-button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* The Lista's motion (slice F5-3c). Only transform and opacity move, nothing that changes the
+   layout. Things arriving ease as the site panel's slide (BB5); the filter panel leaves with an
+   ease-in. None for whoever asked the system for less motion: the end state at once, and the
+   filter panel closes at once too (prefersMotion in motion.ts asks the same question). */
+@media (prefers-reduced-motion: no-preference) {
+  /* JJ6: the card's shadow comes and goes. */
+  .project-stats {
+    transition: box-shadow 200ms ease;
+  }
+
+  /* JJ2: the filter panel slides up from the bottom over a fading-in backdrop, and back down
+     on every way out (the --closing modifiers, until StatusFilterPanel's onClosed). */
+  @keyframes filter-panel-in {
+    from {
+      transform: translateY(100%);
+    }
+  }
+
+  @keyframes filter-backdrop-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes filter-panel-out {
+    to {
+      transform: translateY(100%);
+    }
+  }
+
+  @keyframes filter-backdrop-out {
+    to {
+      opacity: 0;
+    }
+  }
+
+  .filter-panel {
+    animation: filter-panel-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .filter-backdrop {
+    animation: filter-backdrop-in 200ms ease;
+  }
+
+  .filter-panel--closing {
+    animation: filter-panel-out 200ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  }
+
+  .filter-backdrop--closing {
+    animation: filter-backdrop-out 200ms ease forwards;
+  }
+
+  /* JJ3: after a filter change, the rows come in one after the other, 30 ms apart (--i, capped
+     at 8 by ProjectList). */
+  @keyframes site-row-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+
+  .site-list--enter > li {
+    animation: site-row-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    animation-delay: calc(var(--i) * 30ms);
+  }
+
+  /* JJ4: the button eases into its active look and its dot pops in; the filter's line drops in.
+     The dot and the line are keyed by the filter, so they come in again on a swap. JJ5's press
+     (scale) shares the button's transition. */
+  .filter-button {
+    transition: background-color 160ms ease, color 160ms ease, transform 120ms ease;
+  }
+
+  .filter-button:active {
+    transform: scale(0.92);
+  }
+
+  @keyframes filter-dot-in {
+    from {
+      transform: scale(0);
+    }
+  }
+
+  .filter-button > .filter-button__dot {
+    animation: filter-dot-in 240ms cubic-bezier(0.3, 1.6, 0.5, 1);
+  }
+
+  @keyframes list-filter-in {
+    from {
+      opacity: 0;
+      transform: translateY(-6px);
+    }
+  }
+
+  .list-filter {
+    animation: list-filter-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  /* JJ5: the press look fades in and out. */
+  .site-row,
+  .filter-option,
+  .list-filter__clear {
+    transition: background-color 120ms ease;
+  }
 }
 
 /* Ajustes. */
