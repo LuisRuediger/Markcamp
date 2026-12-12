@@ -30,6 +30,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import com.jayway.jsonpath.JsonPath;
+import com.markcamp.backend.LogLines;
 import com.markcamp.backend.PostgresTestContainer;
 import com.markcamp.backend.TestTokens;
 import com.markcamp.backend.common.UuidV7;
@@ -350,9 +351,12 @@ class ProjectControllerTest implements PostgresTestContainer {
 
 		perform(get("/api/projects/" + id), stranger);
 
-		String line = "Project access denied: userId=" + userId(stranger) + " projectId=" + id;
-		assertThat(output.getOut().lines().filter((logLine) -> logLine.contains(line))).singleElement()
-			.satisfies((logLine) -> assertThat(logLine).contains("WARN"));
+		assertThat(LogLines.where(LogLines.withMessage(output, "Project access denied"), "markcamp.project.id", id))
+			.singleElement()
+			.satisfies((line) -> {
+				assertThat(LogLines.field(line, "log.level")).isEqualTo("WARN");
+				assertThat(LogLines.field(line, "user.id")).isEqualTo(userId(stranger).toString());
+			});
 		assertThat(output.getAll()).doesNotContain("eyJ");
 	}
 

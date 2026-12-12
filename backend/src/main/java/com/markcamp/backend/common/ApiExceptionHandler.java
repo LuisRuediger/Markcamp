@@ -54,7 +54,8 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 	protected ResponseEntity<Object> handleExceptionInternal(Exception ex, Object body, HttpHeaders headers,
 			HttpStatusCode statusCode, WebRequest request) {
 		if (statusCode.is5xxServerError()) {
-			log.error("Unhandled exception: path={}", path(request), ex);
+			// The exception as the throwable: its stack goes to error.stack_trace (ADR 0009).
+			log.atError().addKeyValue("url.path", path(request)).setCause(ex).log("Unhandled exception");
 			ProblemDetail problem = problem(HttpStatus.INTERNAL_SERVER_ERROR, ProblemCode.INTERNAL_ERROR,
 					"An unexpected error occurred.", request);
 			return respond(ex, problem, headers, HttpStatus.INTERNAL_SERVER_ERROR, request);

@@ -43,9 +43,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import com.jayway.jsonpath.JsonPath;
+import com.markcamp.backend.LogLines;
 import com.markcamp.backend.PostgresTestContainer;
 import com.markcamp.backend.TestTokens;
 import com.markcamp.backend.common.UuidV7;
+
+import tools.jackson.databind.JsonNode;
 
 /**
  * Sends real signed tokens through the whole filter chain and uses a real Postgres.
@@ -1107,7 +1110,7 @@ class BaitSiteEventControllerTest implements PostgresTestContainer {
 		assertThat(JsonPath.<Map<String, Object>>read(bodyOf(second), "$")).isEqualTo(firstBody);
 		assertThat(((Timestamp) storedEvent(eventId).get("voided_at")).toInstant())
 			.isEqualTo(Instant.parse((String) firstBody.get("voidedAt")));
-		assertThat(output.getOut().lines().filter((line) -> line.contains("Bait site event voided: eventId=" + eventId)))
+		assertThat(LogLines.where(LogLines.withMessage(output, "Bait site event voided"), "markcamp.event.id", eventId))
 			.hasSize(1);
 	}
 
@@ -1146,7 +1149,8 @@ class BaitSiteEventControllerTest implements PostgresTestContainer {
 			.isEqualTo(201);
 
 		assertVoidRejected(subject, projectId, siteId, captureId);
-		assertThat(output.getOut()).doesNotContain("Bait site event voided: eventId=" + captureId);
+		assertThat(LogLines.where(LogLines.withMessage(output, "Bait site event voided"), "markcamp.event.id", captureId))
+			.isEmpty();
 
 		assertThat(voidEvent(subject, projectId, siteId, identifiedId).getStatus()).isEqualTo(200);
 		assertThat(voidEvent(subject, projectId, siteId, captureId).getStatus()).isEqualTo(200);
@@ -1315,10 +1319,9 @@ class BaitSiteEventControllerTest implements PostgresTestContainer {
 		assertThat(postEvent(subject, projectId, siteId, eventBody("id", quoted(eventId), "type", quoted("CAPTURED")))
 			.getStatus()).isEqualTo(201);
 
-		String line = "Bait site event recorded: eventId=" + eventId + " baitSiteId=" + siteId + " projectId=" + projectId
-				+ " userId=" + userId(subject) + " type=CAPTURED";
-		assertThat(output.getOut().lines().filter((logLine) -> logLine.contains(line))).singleElement()
-			.satisfies((logLine) -> assertThat(logLine).contains("INFO"));
+		assertThat(LogLines.where(LogLines.withMessage(output, "Bait site event recorded"), "markcamp.event.id", eventId))
+			.singleElement()
+			.satisfies((line) -> assertEventLine(line, siteId, projectId, userId(subject)));
 		assertThat(output.getAll()).doesNotContain("Isca do Quintal", "26.91937", "49.06613", "eyJ");
 	}
 
@@ -1335,11 +1338,19 @@ class BaitSiteEventControllerTest implements PostgresTestContainer {
 
 		assertThat(voidEvent(subject, projectId, siteId, eventId).getStatus()).isEqualTo(200);
 
-		String line = "Bait site event voided: eventId=" + eventId + " baitSiteId=" + siteId + " projectId=" + projectId
-				+ " userId=" + userId(subject) + " type=CAPTURED";
-		assertThat(output.getOut().lines().filter((logLine) -> logLine.contains(line))).singleElement()
-			.satisfies((logLine) -> assertThat(logLine).contains("INFO"));
+		assertThat(LogLines.where(LogLines.withMessage(output, "Bait site event voided"), "markcamp.event.id", eventId))
+			.singleElement()
+			.satisfies((line) -> assertEventLine(line, siteId, projectId, userId(subject)));
 		assertThat(output.getAll()).doesNotContain("Isca do Quintal", "26.91937", "49.06613", "eyJ");
+	}
+
+	// A CAPTURED event's line: its ids and type as fields, the user from the MDC (ADR 0009, rules 4 and 5).
+	private static void assertEventLine(JsonNode line, String siteId, String projectId, UUID userId) {
+		assertThat(LogLines.field(line, "log.level")).isEqualTo("INFO");
+		assertThat(LogLines.field(line, "markcamp.bait_site.id")).isEqualTo(siteId);
+		assertThat(LogLines.field(line, "markcamp.project.id")).isEqualTo(projectId);
+		assertThat(LogLines.field(line, "markcamp.event.type")).isEqualTo("CAPTURED");
+		assertThat(LogLines.field(line, "user.id")).isEqualTo(userId.toString());
 	}
 
 	private void assertVoidRejected(String subject, String projectId, String siteId, String eventId) throws Exception {

@@ -9,6 +9,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.util.Assert;
 
@@ -37,11 +38,16 @@ class SecurityConfig {
 			.formLogin(AbstractHttpConfigurer::disable)
 			.oauth2ResourceServer((resourceServer) -> resourceServer
 				.jwt((jwt) -> jwt.jwtAuthenticationConverter(new FirebaseJwtAuthenticationConverter(provisioningService)))
+				// One entry point answers both a missing and a rejected token; this one logs it, then answers as the
+				// default does (ADR 0009, rule 7).
+				.authenticationEntryPoint(new AuthenticationRejectedLogger())
 				// Spring Security always publishes public RFC 9728 metadata at /.well-known/oauth-protected-resource
 				// (and links it from WWW-Authenticate); it cannot be turned off. Its default claims mTLS-bound
 				// tokens, which Firebase ID tokens are not.
 				.protectedResourceMetadata((metadata) -> metadata
-					.protectedResourceMetadataCustomizer((builder) -> builder.tlsClientCertificateBoundAccessTokens(false))));
+					.protectedResourceMetadataCustomizer((builder) -> builder.tlsClientCertificateBoundAccessTokens(false))))
+			// Right after authentication, so that every later line of the request has user.id (ADR 0009, rule 4).
+			.addFilterAfter(new UserIdMdcFilter(), BearerTokenAuthenticationFilter.class);
 		return http.build();
 	}
 

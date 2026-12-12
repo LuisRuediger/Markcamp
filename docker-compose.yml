@@ -6,6 +6,10 @@ services:
       POSTGRES_DB: markcamp
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
+    # The default verbosity writes the rejected row of a constraint violation ("Failing row contains (...)",
+    # names and coordinates included) to the server's own log; logServerErrorDetail=false in the backend does not
+    # reach that log (ADR 0009, rule 8).
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
     ports:
       - "127.0.0.1:5432:5432"
     volumes:

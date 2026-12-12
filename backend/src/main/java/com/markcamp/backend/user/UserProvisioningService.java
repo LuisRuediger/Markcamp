@@ -38,8 +38,13 @@ public class UserProvisioningService {
 		// existing row is never changed.
 		UUID id = UuidV7.generate();
 		if (this.userRepository.insertIfAbsent(id, provider.name(), subject) == 1) {
-			// Internal id only: the sub is a personal identifier at the provider.
-			log.info("User provisioned: userId={} provider={}", id, provider);
+			// Internal id only: the sub is a personal identifier at the provider. user.id passed by hand, unlike every
+			// other log call: this runs during authentication, before UserIdMdcFilter puts it in the MDC.
+			// Never once it is there: a duplicate name loses the whole line (ADR 0009, rule 10).
+			log.atInfo()
+				.addKeyValue("user.id", id)
+				.addKeyValue("markcamp.auth.provider", provider)
+				.log("User provisioned");
 			return id;
 		}
 		// Another transaction inserted it first. Under READ COMMITTED this new statement sees its committed row.

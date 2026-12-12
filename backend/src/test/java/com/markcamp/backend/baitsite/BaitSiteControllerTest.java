@@ -38,6 +38,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import com.jayway.jsonpath.JsonPath;
+import com.markcamp.backend.LogLines;
 import com.markcamp.backend.PostgresTestContainer;
 import com.markcamp.backend.TestTokens;
 import com.markcamp.backend.common.UuidV7;
@@ -466,10 +467,13 @@ class BaitSiteControllerTest implements PostgresTestContainer {
 		createSite(subject, projectId, siteBody("id", quoted(siteId), "name", quoted("Isca do Quintal"), "latitude",
 				"-26.91937", "longitude", "-49.06613"));
 
-		String line = "Bait site created: baitSiteId=" + siteId + " projectId=" + projectId + " userId="
-				+ userId(subject);
-		assertThat(output.getOut().lines().filter((logLine) -> logLine.contains(line))).singleElement()
-			.satisfies((logLine) -> assertThat(logLine).contains("INFO"));
+		assertThat(LogLines.where(LogLines.withMessage(output, "Bait site created"), "markcamp.bait_site.id", siteId))
+			.singleElement()
+			.satisfies((line) -> {
+				assertThat(LogLines.field(line, "log.level")).isEqualTo("INFO");
+				assertThat(LogLines.field(line, "markcamp.project.id")).isEqualTo(projectId);
+				assertThat(LogLines.field(line, "user.id")).isEqualTo(userId(subject).toString());
+			});
 		assertThat(output.getAll()).doesNotContain("Isca do Quintal", "26.91937", "49.06613", "eyJ");
 	}
 

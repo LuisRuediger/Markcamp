@@ -36,6 +36,7 @@ import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.jayway.jsonpath.JsonPath;
+import com.markcamp.backend.LogLines;
 import com.markcamp.backend.PostgresTestContainer;
 import com.markcamp.backend.TestTokens;
 import com.markcamp.backend.common.UuidV7;
@@ -120,7 +121,7 @@ class BaitSiteEventConcurrencyTest implements PostgresTestContainer {
 			assertThat(responses).allSatisfy((response) -> assertThat(
 					Instant.parse(JsonPath.read(response.getContentAsString(StandardCharsets.UTF_8), "$.voidedAt")))
 				.isEqualTo(stored));
-			assertThat(output.getOut().lines().filter((line) -> line.contains("Bait site event voided: eventId=" + eventId)))
+			assertThat(LogLines.where(LogLines.withMessage(output, "Bait site event voided"), "markcamp.event.id", eventId))
 				.hasSize(1);
 		}
 		finally {

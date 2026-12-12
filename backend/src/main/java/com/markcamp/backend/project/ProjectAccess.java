@@ -25,7 +25,7 @@ public class ProjectAccess {
 	 */
 	public ProjectMembership requireMember(UUID userId, UUID projectId) {
 		ProjectRole role = this.memberRepository.findRole(projectId, userId).orElseThrow(() -> {
-			log.warn("Project access denied: userId={} projectId={}", userId, projectId);
+			log.atWarn().addKeyValue("markcamp.project.id", projectId).log("Project access denied");
 			return new ProjectNotFoundException();
 		});
 		return new ProjectMembership(projectId, userId, role);

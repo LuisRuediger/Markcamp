@@ -56,8 +56,12 @@ class BaitSiteEventService {
 		append(event.id(), event.type(), event.occurredAt(), event.speciesId(), event.identifiedEventId(), site);
 
 		// Ids and type only: never the name or location of a site (personal data).
-		log.info("Bait site event recorded: eventId={} baitSiteId={} projectId={} userId={} type={}", event.id(),
-				site.baitSiteId(), membership.projectId(), membership.userId(), event.type());
+		log.atInfo()
+			.addKeyValue("markcamp.event.id", event.id())
+			.addKeyValue("markcamp.bait_site.id", site.baitSiteId())
+			.addKeyValue("markcamp.project.id", membership.projectId())
+			.addKeyValue("markcamp.event.type", event.type())
+			.log("Bait site event recorded");
 		// Read back because the database sets recorded_at.
 		return toResponse(this.eventRepository.findInSite(event.id(), site.baitSiteId(), membership).orElseThrow());
 	}
@@ -113,8 +117,12 @@ class BaitSiteEventService {
 		BaitSiteEventRow event = this.eventRepository.findInSite(eventId, site.baitSiteId(), membership).orElseThrow();
 		if (voidedNow) {
 			// Ids and type only: never the name or location of a site (personal data).
-			log.info("Bait site event voided: eventId={} baitSiteId={} projectId={} userId={} type={}", eventId,
-					site.baitSiteId(), membership.projectId(), membership.userId(), event.type());
+			log.atInfo()
+				.addKeyValue("markcamp.event.id", eventId)
+				.addKeyValue("markcamp.bait_site.id", site.baitSiteId())
+				.addKeyValue("markcamp.project.id", membership.projectId())
+				.addKeyValue("markcamp.event.type", event.type())
+				.log("Bait site event voided");
 		}
 		return toResponse(event);
 	}

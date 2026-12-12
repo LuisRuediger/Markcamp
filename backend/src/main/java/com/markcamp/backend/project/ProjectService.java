@@ -37,7 +37,8 @@ class ProjectService {
 			throw new IdAlreadyExistsException();
 		}
 		this.memberRepository.insert(UuidV7.generate(), request.id(), userId, ProjectRole.OWNER.name());
-		log.info("Project created: projectId={} userId={}", request.id(), userId);
+		// The user is in the MDC as user.id (ADR 0009, rule 4).
+		log.atInfo().addKeyValue("markcamp.project.id", request.id()).log("Project created");
 		// Read back because the database sets created_at.
 		return toResponse(this.projectRepository.findById(request.id()).orElseThrow(), ProjectRole.OWNER);
 	}

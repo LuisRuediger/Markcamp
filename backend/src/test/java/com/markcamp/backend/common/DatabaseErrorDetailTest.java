@@ -47,7 +47,7 @@ class DatabaseErrorDetailTest implements PostgresTestContainer {
 			.params(UUID.randomUUID(), UUID.randomUUID(), NAME, 91.0, Double.parseDouble(LONGITUDE), UUID.randomUUID())
 			.update());
 		// Same call as ApiExceptionHandler, because nothing has logged the exception up to here.
-		log.error("Unhandled exception: path={}", "/test", thrown);
+		log.atError().addKeyValue("url.path", "/test").setCause(thrown).log("Unhandled exception");
 
 		String messages = Stream.iterate(thrown, Objects::nonNull, Throwable::getCause)
 			.map(Throwable::getMessage)

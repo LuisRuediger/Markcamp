@@ -64,8 +64,10 @@ class BaitSiteService {
 				null, this.baitSiteLock.acquire(site.id(), membership));
 
 		// Ids only: a site's name and location say where someone keeps bees, often near their home (personal data).
-		log.info("Bait site created: baitSiteId={} projectId={} userId={}", site.id(), membership.projectId(),
-				membership.userId());
+		log.atInfo()
+			.addKeyValue("markcamp.bait_site.id", site.id())
+			.addKeyValue("markcamp.project.id", membership.projectId())
+			.log("Bait site created");
 		// Read back because the database sets created_at.
 		return toResponse(this.baitSiteReadRepository.findInProject(site.id(), membership).orElseThrow());
 	}
