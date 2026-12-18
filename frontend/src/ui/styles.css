@@ -835,6 +835,39 @@ main.map-screen {
   }
 }
 
+/* The map panels' slide (slice F5-4): the site panel and the stack panel rise from behind the
+   map's bottom edge on open (LL1) and slide back down on close (LL2), as the Lista's filter
+   panel does (JJ2 of slice F5-3c), with its curves and times. The hidden position is the
+   panel's own height plus its 22 px bottom offset, clipped by .map-screen's overflow. The
+   panel mounts with --below and loses it two frames later; --closing puts that position back,
+   and MapScreen unmounts the panel at the end of its translate (usePanelSlide). JavaScript sets
+   neither for whoever asked the system for less motion (prefersMotion), and the transitions
+   below are inside the query anyway.
+   A transition on translate, not a keyframe on transform like the filter's (LL6): this widens
+   F5-3c's "only transform and opacity" to translate, the same kind of property (composited,
+   no layout; Safari 14.1+). (a) A close while the panel still rises, likely here (a drag on
+   the map right after a tap), turns back from where the panel is, with no jump. (b) translate
+   is its own property and adds up with the form's keyboard lift (a transform, below), which a
+   transform animation would override while it runs. */
+.site-panel.map-panel--below,
+.stack-panel.map-panel--below,
+.site-panel.map-panel--closing,
+.stack-panel.map-panel--closing {
+  translate: 0 calc(100% + 22px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .site-panel,
+  .stack-panel {
+    transition: translate 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .site-panel.map-panel--closing,
+  .stack-panel.map-panel--closing {
+    transition: translate 200ms cubic-bezier(0.4, 0, 1, 1);
+  }
+}
+
 .site-panel__header {
   display: flex;
   align-items: center;
@@ -2166,9 +2199,10 @@ main.page--fixed-top {
 }
 
 /* The Lista's motion (slice F5-3c). Only transform and opacity move, nothing that changes the
-   layout. Things arriving ease as the site panel's slide (BB5); the filter panel leaves with an
-   ease-in. None for whoever asked the system for less motion: the end state at once, and the
-   filter panel closes at once too (prefersMotion in motion.ts asks the same question). */
+   layout (and translate, since slice F5-4, for the map panels' slide above). Things arriving
+   ease as the site panel's slide (BB5); the filter panel leaves with an ease-in. None for
+   whoever asked the system for less motion: the end state at once, and the filter panel closes
+   at once too (prefersMotion in motion.ts asks the same question). */
 @media (prefers-reduced-motion: no-preference) {
   /* JJ6: the card's shadow comes and goes. */
   .project-stats {

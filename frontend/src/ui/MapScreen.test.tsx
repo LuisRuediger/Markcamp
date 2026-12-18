@@ -1911,3 +1911,382 @@ describe('New site with the crosshair (slice F5-1)', () => {
     expect(crosshair()?.style.left).toBe('200px')
   })
 })
+
+describe('motion (slice F5-4)', () => {
+  /** A matchMedia where only "(prefers-reduced-motion: no-preference)" matches: motion allowed. */
+  function allowMotion() {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      media,
+      matches: media === '(prefers-reduced-motion: no-preference)',
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+  }
+
+  beforeEach(allowMotion)
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const FAR_LATITUDE = -27.11
+  /**
+   * s-1 and s-2 stacked at one place; s-3 and s-4 alone, each about 1 km apart; s-5 and s-6
+   * stacked at another place.
+   */
+  const SITES = [
+    site('s-1', 'Isca 1'),
+    site('s-2', 'Isca 2'),
+    site('s-3', 'Isca 3', FAR_LONGITUDE),
+    { ...site('s-4', 'Isca 4', FAR_LONGITUDE), latitude: FAR_LATITUDE },
+    { ...site('s-5', 'Isca 5', -49.12), latitude: FAR_LATITUDE },
+    { ...site('s-6', 'Isca 6', -49.12), latitude: FAR_LATITUDE },
+  ]
+
+  async function shown(openSiteAtStart: string | null = null, options: SetupOptions = {}) {
+    const rendered = await setup((store) => project(store, SITES), null, openSiteAtStart, options)
+    await screen.findByText('Apiário da Serra · 6 iscas')
+    return rendered
+  }
+
+  const marker = (name: string) => screen.getByRole('button', { name: `${name}, Armada` })
+  const [firstStack, secondStack] = [0, 1].map(
+    (index) => () => screen.getAllByRole('button', { name: '2 iscas no mesmo ponto' })[index] as HTMLElement,
+  ) as [() => HTMLElement, () => HTMLElement]
+  const panels = () => [...document.querySelectorAll<HTMLElement>('.site-panel, .stack-panel')]
+  const closingPanels = () => [...document.querySelectorAll<HTMLElement>('.map-panel--closing')]
+  const below = (panel: Element | undefined) => panel?.classList.contains('map-panel--below') ?? false
+
+  function onlyPanel(): HTMLElement {
+    const found = panels()
+    if (found.length !== 1 || found[0] === undefined) throw new Error(`${found.length} panels`)
+    return found[0]
+  }
+
+  function tap(element: Element) {
+    fireEvent.pointerDown(element)
+    fireEvent.click(element)
+  }
+
+  /** One frame of the fake clock: requestAnimationFrame is faked too, at 16 ms a frame. */
+  const frame = () => act(() => vi.advanceTimersByTime(16))
+  /** The panel's own slide down has ended. */
+  const translateEnded = (element: Element, propertyName = 'translate') => fireEvent.transitionEnd(element, { propertyName })
+
+  const siteClose = (panel: HTMLElement) => within(panel).getByRole('button', { name: ptBR.map.panelClose })
+  const stackClose = (panel: HTMLElement) => within(panel).getByRole('button', { name: ptBR.map.stackClose })
+
+  test.each([
+    ['a site', () => tap(marker('Isca 3'))],
+    ['a stack', () => tap(firstStack())],
+  ])('(p1) LL1: tapping %s with no panel: mounted below, at rest after two frames', async (_name, open) => {
+    await shown()
+    vi.useFakeTimers()
+
+    open()
+
+    const panel = onlyPanel()
+    expect(below(panel)).toBe(true)
+    frame()
+    expect(below(panel)).toBe(true)
+    frame()
+    expect(below(panel)).toBe(false)
+    expect(onlyPanel()).toBe(panel)
+  })
+
+  test("(p2) LL2: the site panel's X: closed at once for App, the focus on the marker; the panel slides down, inert, until its own translate ends", async () => {
+    const { onOpenSiteChange } = await shown()
+    tap(marker('Isca 3'))
+    const panel = onlyPanel()
+
+    tap(siteClose(panel))
+
+    expect(onOpenSiteChange).toHaveBeenLastCalledWith(null)
+    expect(handle.focusItem).toHaveBeenCalledExactlyOnceWith('s-3')
+    expect(leafletMap.mock.calls.at(-1)?.[0].openSite).toBeNull()
+    expect(onlyPanel()).toBe(panel)
+    expect(panel.classList.contains('map-panel--closing')).toBe(true)
+    expect(panel.hasAttribute('inert')).toBe(true)
+
+    translateEnded(within(panel).getByRole('heading', { name: 'Isca 3' }))
+    expect(onlyPanel()).toBe(panel)
+    translateEnded(panel, 'opacity')
+    expect(onlyPanel()).toBe(panel)
+    translateEnded(panel)
+    expect(panels()).toEqual([])
+  })
+
+  test("(p2) LL2: the stack panel's X: the same", async () => {
+    await shown()
+    tap(firstStack())
+    const panel = onlyPanel()
+
+    tap(stackClose(panel))
+
+    expect(handle.focusItem).toHaveBeenCalledExactlyOnceWith('stack:s-1,s-2')
+    expect(leafletMap.mock.calls.at(-1)?.[0].openStack).toBeNull()
+    expect(onlyPanel()).toBe(panel)
+    expect(panel.classList.contains('map-panel--closing')).toBe(true)
+    expect(panel.hasAttribute('inert')).toBe(true)
+
+    translateEnded(within(panel).getByRole('heading', { name: '2 iscas no mesmo ponto' }))
+    expect(onlyPanel()).toBe(panel)
+    translateEnded(panel, 'opacity')
+    expect(onlyPanel()).toBe(panel)
+    translateEnded(panel)
+    expect(panels()).toEqual([])
+  })
+
+  test('(p3) LL8: no transitionend: gone after 300 ms anyway', async () => {
+    await shown()
+    vi.useFakeTimers()
+    tap(marker('Isca 3'))
+    frame()
+    frame()
+    const panel = onlyPanel()
+
+    tap(siteClose(panel))
+    act(() => vi.advanceTimersByTime(299))
+    expect(onlyPanel()).toBe(panel)
+
+    act(() => vi.advanceTimersByTime(1))
+    expect(panels()).toEqual([])
+  })
+
+  test('(p4) LL2: the same instance slides down: the full history still shown', async () => {
+    await shown()
+    tap(marker('Isca 3'))
+    const panel = onlyPanel()
+    tap(within(panel).getByRole('button', { name: ptBR.map.panelHistory }))
+
+    fireEvent.pointerDown(screen.getByTestId('map'))
+
+    const closing = onlyPanel()
+    expect(closing.classList.contains('map-panel--closing')).toBe(true)
+    expect(within(closing).getByRole('heading', { name: ptBR.sites.historyHeading })).toBeTruthy()
+  })
+
+  test.each([
+    ['the same site tapped again', () => tap(marker('Isca 3'))],
+    ['a press on the map', () => fireEvent.pointerDown(screen.getByTestId('map'))],
+  ])('(p5) LL2: %s: the site panel slides down', async (_name, close) => {
+    const { onOpenSiteChange } = await shown()
+    tap(marker('Isca 3'))
+
+    close()
+
+    expect(onOpenSiteChange).toHaveBeenLastCalledWith(null)
+    expect(closingPanels()).toEqual(panels())
+    expect(within(onlyPanel()).getByRole('heading', { name: 'Isca 3' })).toBeTruthy()
+  })
+
+  test.each([
+    ['the same stack tapped again', () => tap(firstStack())],
+    ['a press on the map', () => fireEvent.pointerDown(screen.getByTestId('map'))],
+  ])('(p5) LL2: %s: the stack panel slides down', async (_name, close) => {
+    await shown()
+    tap(firstStack())
+
+    close()
+
+    expect(leafletMap.mock.calls.at(-1)?.[0].openStack).toBeNull()
+    expect(closingPanels()).toEqual(panels())
+    expect(onlyPanel().classList.contains('stack-panel')).toBe(true)
+  })
+
+  test('(p5) LL2: a sync that removes the open site: its panel slides down, as it was', async () => {
+    const { store, onOpenSiteChange } = await shown()
+    tap(marker('Isca 3'))
+
+    await act(async () => {
+      await project(store, SITES.filter((candidate) => candidate.id !== 's-3'))
+    })
+
+    expect(await screen.findByText('Apiário da Serra · 5 iscas')).toBeTruthy()
+    expect(onOpenSiteChange.mock.calls).toEqual([['s-3'], [null]])
+    expect(closingPanels()).toEqual(panels())
+    expect(within(onlyPanel()).getByRole('heading', { name: 'Isca 3' })).toBeTruthy()
+  })
+
+  test('(p5) LL2: a sync that leaves the open stack with one site: it slides down with its two rows', async () => {
+    const { store } = await shown()
+    tap(firstStack())
+
+    await act(async () => {
+      await project(store, SITES.filter((candidate) => candidate.id !== 's-2'))
+    })
+
+    expect(await screen.findByText('Apiário da Serra · 5 iscas')).toBeTruthy()
+    expect(closingPanels()).toEqual(panels())
+    expect([...onlyPanel().querySelectorAll('.site-row__name')].map((name) => name.textContent)).toEqual(['Isca 1', 'Isca 2'])
+  })
+
+  test.each([
+    ['another site', () => tap(marker('Isca 3')), () => tap(marker('Isca 4')), 'Isca 4'],
+    ['another stack', () => tap(firstStack()), () => tap(secondStack()), '2 iscas no mesmo ponto'],
+    [
+      "a stack's row",
+      () => tap(firstStack()),
+      () => tap(screen.getByRole('button', { name: 'Isca 2 Armada · desde 03/11' })),
+      'Isca 2',
+    ],
+    ['a site, then a stack', () => tap(marker('Isca 3')), () => tap(firstStack()), '2 iscas no mesmo ponto'],
+  ])('(p6) LL3: switching to %s: the new panel at rest at once, the old one gone', async (_name, open, switchTo, title) => {
+    await shown()
+    vi.useFakeTimers()
+    open()
+    frame()
+    frame()
+
+    switchTo()
+
+    const panel = onlyPanel()
+    expect(within(panel).getByRole('heading', { name: title })).toBeTruthy()
+    expect(below(panel)).toBe(false)
+    expect(closingPanels()).toEqual([])
+  })
+
+  test('(p7) LL4: another site tapped while one slides down: the old one gone at once, the new one rising', async () => {
+    await shown()
+    tap(marker('Isca 3'))
+    tap(siteClose(onlyPanel()))
+    expect(closingPanels()).toHaveLength(1)
+
+    tap(marker('Isca 4'))
+
+    const panel = onlyPanel()
+    expect(within(panel).getByRole('heading', { name: 'Isca 4' })).toBeTruthy()
+    expect(below(panel)).toBe(true)
+    expect(closingPanels()).toEqual([])
+  })
+
+  test('(p7) LL4: a site tapped while a stack slides down: the stack gone at once, the site rising', async () => {
+    await shown()
+    tap(firstStack())
+    tap(stackClose(onlyPanel()))
+    expect(closingPanels()).toHaveLength(1)
+
+    tap(marker('Isca 3'))
+
+    const panel = onlyPanel()
+    expect(within(panel).getByRole('heading', { name: 'Isca 3' })).toBeTruthy()
+    expect(below(panel)).toBe(true)
+    expect(closingPanels()).toEqual([])
+  })
+
+  test('(p7) LL4: the same site tapped again while its panel slides down in the history: one new panel, compact, rising', async () => {
+    await shown()
+    tap(marker('Isca 3'))
+    tap(within(onlyPanel()).getByRole('button', { name: ptBR.map.panelHistory }))
+    fireEvent.pointerDown(screen.getByTestId('map'))
+    const leavingPanel = onlyPanel()
+    expect(leavingPanel.classList.contains('map-panel--closing')).toBe(true)
+
+    tap(marker('Isca 3'))
+
+    const panel = onlyPanel()
+    expect(panel).not.toBe(leavingPanel)
+    expect(panel.classList.contains('site-panel--history')).toBe(false)
+    expect(within(panel).queryByRole('heading', { name: ptBR.sites.historyHeading })).toBeNull()
+    expect(within(panel).getByRole('button', { name: ptBR.map.panelHistory })).toBeTruthy()
+    expect(below(panel)).toBe(true)
+    expect(panel.classList.contains('map-panel--closing')).toBe(false)
+  })
+
+  test.each([
+    ['the site panel', () => tap(marker('Isca 3'))],
+    ['the stack panel', () => tap(firstStack())],
+  ])('(p8) LL5: the New site mode opening with %s open: no panel, none sliding down', async (_name, open) => {
+    const { openNewSite } = await shown()
+    open()
+
+    openNewSite('Isca 7')
+
+    expect(panels()).toEqual([])
+    expect(closingPanels()).toEqual([])
+    expect(screen.getByRole('region', { name: ptBR.sites.newSite })).toBeTruthy()
+  })
+
+  test('(p8) LL5: a panel sliding down when the New site mode opens: gone at once', async () => {
+    const { openNewSite } = await shown()
+    tap(marker('Isca 3'))
+    tap(siteClose(onlyPanel()))
+    expect(closingPanels()).toHaveLength(1)
+
+    openNewSite('Isca 7')
+
+    expect(panels()).toEqual([])
+  })
+
+  test.each([
+    ['from the Lista', true],
+    ['not from the Lista', false],
+  ])('(p9) LL1: mounted with a site already open (%s): at rest, no slide', async (_name, fromList) => {
+    await shown('s-3', { fromList })
+    vi.useFakeTimers()
+
+    expect(below(onlyPanel())).toBe(false)
+    frame()
+    frame()
+    expect(below(onlyPanel())).toBe(false)
+  })
+
+  describe('(p10) LL7: the map is told what the panel covers by layout, not by its box', () => {
+    // The header card's box 12 + 64, a 780-high map; every box 400 px lower than its layout
+    // for a panel (the slide), as the crosshair's tests stub the layout.
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(780)
+      vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockReturnValue(12)
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(64)
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const top = this.matches('.site-panel, .stack-panel') ? 412 : this.matches('.map-header') ? 12 : 0
+        const height = this.matches('.map-header') ? 64 : this.matches('main') ? 780 : 300
+        return DOMRect.fromRect({ x: 0, y: top, width: 390, height })
+      })
+    })
+
+    const LAYOUT = { top: 76, bottom: 768 }
+
+    test('a site', async () => {
+      await shown()
+
+      tap(marker('Isca 3'))
+
+      expect(handle.reveal).toHaveBeenCalledExactlyOnceWith('s-3', LAYOUT)
+    })
+
+    test('a stack', async () => {
+      await shown()
+
+      tap(firstStack())
+
+      expect(handle.reveal).toHaveBeenCalledExactlyOnceWith('stack:s-1,s-2', LAYOUT)
+    })
+
+    test('a site from the Lista', async () => {
+      await shown('s-3', { fromList: true })
+
+      expect(handle.bringIntoView).toHaveBeenCalledExactlyOnceWith('s-3', LAYOUT, 18)
+    })
+  })
+
+  test('(p11) no matchMedia (jsdom): the X removes the panel at once, and no modifier is ever set', async () => {
+    vi.unstubAllGlobals()
+    expect(typeof window.matchMedia).toBe('undefined')
+    await shown()
+    vi.useFakeTimers()
+
+    tap(marker('Isca 3'))
+    const panel = onlyPanel()
+    expect(below(panel)).toBe(false)
+    frame()
+    frame()
+    expect(below(panel)).toBe(false)
+
+    tap(siteClose(panel))
+
+    expect(panels()).toEqual([])
+    expect(panel.classList.contains('map-panel--closing')).toBe(false)
+    expect(panel.hasAttribute('inert')).toBe(false)
+  })
+})

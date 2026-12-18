@@ -17,6 +17,7 @@ import VoidActions from '../VoidActions'
 import { canRecord } from './canRecord'
 import RecordForm from './RecordForm'
 import { recordFailureText, type RecordFailure } from './recordFailure'
+import { usePanelSlide, type PanelSlideProps } from './usePanelSlide'
 
 // One bait site over the map (slice F4-7, decisions Y3 and Y10), where everything about a site
 // happens (slice F5-2a, decision C2-b: there is no Site screen). A card at the bottom of the
@@ -57,7 +58,7 @@ const HISTORY: Mode = { kind: 'history' }
 /** Where the focus goes after a change of mode. A type: that type button, else the title. */
 type FocusTarget = 'title' | 'historyButton' | RecordableType
 
-interface SitePanelProps {
+interface SitePanelProps extends PanelSlideProps {
   projectId: string
   site: BaitSiteView
   project: ProjectListEntry
@@ -311,8 +312,14 @@ function SitePanel({
   onClose,
   onRecordingChange,
   panelRef,
+  rise,
+  closing,
+  onClosed,
 }: SitePanelProps) {
   const titleId = useId()
+  // Rising on open, sliding down on close (slice F5-4), up and down: not BB5's slide (below),
+  // which moves the content sideways. The section of each mode takes it.
+  const panelSlide = usePanelSlide({ rise, closing, onClosed })
   const titleRef = useRef<HTMLHeadingElement>(null)
   const historyButtonRef = useRef<HTMLButtonElement>(null)
   const typeButtonRefs = useRef(new Map<RecordableType, HTMLButtonElement>())
@@ -328,9 +335,10 @@ function SitePanel({
   const [formFailure, setFormFailure] = useState<RecordFailure | null>(null)
 
   // On open (the map screen remounts the panel for another site), focus goes to the title, so
-  // a screen reader reads what opened.
+  // a screen reader reads what opened. preventScroll: a rising panel (slice F5-4) is still
+  // below the map's edge, and the browser would scroll the whole map screen up to show it.
   useEffect(() => {
-    titleRef.current?.focus()
+    titleRef.current?.focus({ preventScroll: true })
   }, [])
 
   // A change of mode moves the focus to what the change asked for, once the new content is in
@@ -429,7 +437,14 @@ function SitePanel({
             {recordFailureText(formFailure, mode.type)}
           </div>
         )}
-        <section ref={panelRef} className="site-panel site-panel--record" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
+        <section
+          ref={panelRef}
+          className={`site-panel site-panel--record${panelSlide.modifiers}`}
+          inert={panelSlide.inert}
+          aria-labelledby={titleId}
+          onKeyDown={handleKeyDown}
+          onTransitionEnd={panelSlide.onTransitionEnd}
+        >
           {content(
             <RecordForm
               projectId={projectId}
@@ -532,7 +547,14 @@ function SitePanel({
       />
     )
     return (
-      <section ref={panelRef} className="site-panel site-panel--history" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
+      <section
+        ref={panelRef}
+        className={`site-panel site-panel--history${panelSlide.modifiers}`}
+        inert={panelSlide.inert}
+        aria-labelledby={titleId}
+        onKeyDown={handleKeyDown}
+        onTransitionEnd={panelSlide.onTransitionEnd}
+      >
         {content(
           <>
             {header}
@@ -557,7 +579,14 @@ function SitePanel({
   const recent = site.events.slice(blocked === null ? -3 : -1).toReversed()
 
   return (
-    <section ref={panelRef} className="site-panel" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
+    <section
+      ref={panelRef}
+      className={`site-panel${panelSlide.modifiers}`}
+      inert={panelSlide.inert}
+      aria-labelledby={titleId}
+      onKeyDown={handleKeyDown}
+      onTransitionEnd={panelSlide.onTransitionEnd}
+    >
       {content(
         <>
           {header}

@@ -27,6 +27,7 @@ import SitePanel from './map/SitePanel'
 import StackPanel from './map/StackPanel'
 import { useCompass, type CompassNotice } from './map/useCompass'
 import { usePosition } from './map/usePosition'
+import { prefersMotion } from './motion'
 import ProjectHeader from './ProjectHeader'
 
 // The map of one project, the app's main screen (decision M1-c of slice F4-1). Reads the
@@ -43,7 +44,10 @@ import ProjectHeader from './ProjectHeader'
 // open the panel stays: a press on the map does not close it, and tapping another site or a
 // stack only says to save or cancel first (BB2-b). Either panel, the site's or a stack's, pans
 // the map when it covers what was tapped (Y7, Y7-b); a site opened from the Lista is brought
-// into the middle of the map instead (AA5). New site is a mode of this map
+// into the middle of the map instead (AA5). When motion is allowed, either panel rises from the
+// map's bottom edge when it opens with no other panel on the map, and slides back down when it
+// closes with the map still on screen; switching panels stays instant (slice F5-4). New site is
+// a mode of this map
 // (decision C3-b of slice F5-1): a fixed crosshair, the user drags the map under it, and a
 // panel at the bottom saves the point under the crosshair; sites are shown but cannot be
 // tapped meanwhile.
@@ -91,6 +95,41 @@ function onTheMap(target: EventTarget | null): boolean {
   if (!(target instanceof Node)) return false
   const element = target instanceof Element ? target : target.parentElement
   return element !== null && element.closest('.leaflet-map') !== null
+}
+
+/**
+ * What the header card and a panel cover of the map, from the layout (LL7 of slice F5-4): the
+ * header's bottom and the panel's resting top, in the map screen's pixels. Not their boxes: a
+ * rising panel's box is still below its resting place when the map is told what it covers, and
+ * the open site would be left behind it. Both are positioned in the map screen, their
+ * offsetParent.
+ */
+function coveredInsets(main: HTMLElement, header: HTMLElement, panel: HTMLElement): { top: number; bottom: number } {
+  return { top: header.offsetTop + header.offsetHeight, bottom: main.clientHeight - panel.offsetTop }
+}
+
+/** One of the map's two panels, with what it shows (slice F5-4). */
+type MapPanel =
+  | { readonly kind: 'site'; readonly id: string; readonly site: BaitSiteView }
+  | { readonly kind: 'stack'; readonly id: string; readonly key: string; readonly sites: readonly BaitSiteView[] }
+
+/**
+ * The map panels' motion (slice F5-4), adjusted while rendering from the panel on the map.
+ * shown: the panel at the last render, null: none. generation: grows on every open with no panel
+ * on the map, and is in the panels' keys, so the same site opened again while its panel slides
+ * down is a new panel (LL4). rise: the panel just opened mounts below and rises (LL1). leaving:
+ * the panel sliding down (LL2), with the generation of its key.
+ */
+interface PanelMotion {
+  readonly shown: MapPanel | null
+  readonly generation: number
+  readonly rise: boolean
+  readonly leaving: { readonly panel: MapPanel; readonly generation: number } | null
+}
+
+/** The panel's data, by reference: a change means a new view to render, not another panel. */
+function panelData(panel: MapPanel | null): unknown {
+  return panel === null ? null : panel.kind === 'site' ? panel.site : panel.sites
 }
 
 const NOTICE_TEXT = {
@@ -400,7 +439,11 @@ function ProjectMap({
   // The open stack's panel (slice F4-6): its members' ids, in memory only; leaving the map
   // closes it. Its rows are the sites among the current ones, in the view's order.
   const [openIds, setOpenIds] = useState<readonly string[] | null>(null)
-  const openSites = openIds === null ? [] : baitSites.filter((site) => openIds.includes(site.id))
+  // The same array while neither changes: the panel's motion below compares it by reference.
+  const openSites = useMemo(
+    () => (openIds === null ? [] : baitSites.filter((site) => openIds.includes(site.id))),
+    [openIds, baitSites],
+  )
   const openKey = openIds === null ? null : stackKey(openIds)
   const panelRef = useRef<HTMLElement>(null)
   // A sync left fewer than two of them, or the New site mode opened: the panel closes.
@@ -414,8 +457,51 @@ function ProjectMap({
         ? openSite.id
         : (stacks.find((stack) => stack.ids.includes(openSite.id))?.key ?? null)
   const sitePanelRef = useRef<HTMLElement>(null)
+  const shownStackKey = openKey !== null && openSites.length >= 2 ? openKey : null
 
-  // A sync removed the open site: no panel, and App forgets it. In an effect, not while
+  // The panels' motion (slice F5-4), adjusted while rendering, like the stack's close above: on
+  // every change of the panel on the map, whatever caused it (a handler here, App's open site, a
+  // sync, the New site mode). From no panel: a new generation, rising when motion is allowed
+  // (LL1), and the one sliding down goes at once (LL4). From one panel to another: at rest at
+  // once, the old one gone (LL3). From a panel to none: it slides down, unless motion is not
+  // allowed or the New site mode opened (LL5). Mounted with a panel open: at rest (LL1).
+  const panelNow: MapPanel | null =
+    openSite !== undefined
+      ? { kind: 'site', id: `site:${openSite.id}`, site: openSite }
+      : shownStackKey !== null
+        ? { kind: 'stack', id: `stack:${shownStackKey}`, key: shownStackKey, sites: openSites }
+        : null
+  const [panelMotion, setPanelMotion] = useState<PanelMotion>({ shown: panelNow, generation: 0, rise: false, leaving: null })
+  const { shown: panelSeen } = panelMotion
+  if (
+    panelSeen?.id !== panelNow?.id ||
+    panelData(panelSeen) !== panelData(panelNow) ||
+    (aiming && panelMotion.leaving !== null)
+  ) {
+    let next: PanelMotion = { ...panelMotion, shown: panelNow }
+    if (panelNow !== null && panelSeen === null) {
+      next = { shown: panelNow, generation: panelMotion.generation + 1, rise: prefersMotion(), leaving: null }
+    } else if (panelNow !== null && panelSeen !== null && panelSeen.id !== panelNow.id) {
+      next = { ...next, rise: false, leaving: null }
+    } else if (panelNow === null && panelSeen !== null) {
+      next = {
+        ...next,
+        leaving: !aiming && prefersMotion() ? { panel: panelSeen, generation: panelMotion.generation } : null,
+      }
+    }
+    if (aiming) next = { ...next, leaving: null }
+    setPanelMotion(next)
+  }
+  const leaving = panelMotion.leaving
+  const leavingSite = leaving?.panel.kind === 'site' ? leaving.panel.site : null
+  const leavingStack = leaving?.panel.kind === 'stack' ? leaving.panel : null
+  /** The leaving panel has slid down (or the fallback ran): unmounted, unless another took its place. */
+  function finishLeaving() {
+    setPanelMotion((current) => (current.leaving === leaving ? { ...current, leaving: null } : current))
+  }
+
+  // A sync removed the open site: no open panel (its last view slides down, LL2 of slice F5-4),
+  // and App forgets it. In an effect, not while
   // rendering: the open site is App's state, and a component must not update another one
   // while rendering.
   useEffect(() => {
@@ -436,18 +522,16 @@ function ProjectMap({
   // (AA5 of slice F5-2a; 18 since CC2), once. On the shown site, not the panel's mode: opening the full
   // history or the form does not pan again. A passive effect, not a layout one: on mount, LeafletMap creates
   // the map and draws its items in its own passive effects, which run before this one (children
-  // first), but after every layout effect, where the item would not be on the map yet.
+  // first), but after every layout effect, where the item would not be on the map yet. Measured by
+  // layout (coveredInsets, LL7 of slice F5-4): this runs after the paint, with a rising panel
+  // still below its place.
   useEffect(() => {
     if (shownSiteId === null || openSiteKey === null) return
     const main = mainRef.current
     const header = headerRef.current
     const panel = sitePanelRef.current
     if (main === null || header === null || panel === null) return
-    const box = main.getBoundingClientRect()
-    const insets = {
-      top: header.getBoundingClientRect().bottom - box.top,
-      bottom: box.bottom - panel.getBoundingClientRect().top,
-    }
+    const insets = coveredInsets(main, header, panel)
     if (fromList.current.openSiteFromList) {
       mapRef.current?.bringIntoView(openSiteKey, insets, FROM_LIST_MIN_ZOOM)
       fromList.current.onOpenSiteShown()
@@ -458,19 +542,15 @@ function ProjectMap({
 
   // The stack panel does the same for its stack (decision Y7-b), when it opens and when it
   // switches to another stack; nothing when it closes. On its shown key, so a re-render with
-  // the same stack open does not pan again. A passive effect for the same reason as above.
-  const shownStackKey = openKey !== null && openSites.length >= 2 ? openKey : null
+  // the same stack open does not pan again. A passive effect, measured by layout, for the same
+  // reasons as above.
   useEffect(() => {
     if (shownStackKey === null) return
     const main = mainRef.current
     const header = headerRef.current
     const panel = panelRef.current
     if (main === null || header === null || panel === null) return
-    const box = main.getBoundingClientRect()
-    mapRef.current?.reveal(shownStackKey, {
-      top: header.getBoundingClientRect().bottom - box.top,
-      bottom: box.bottom - panel.getBoundingClientRect().top,
-    })
+    mapRef.current?.reveal(shownStackKey, coveredInsets(main, header, panel))
   }, [shownStackKey])
 
   function handleSelectSite(id: string) {
@@ -650,15 +730,36 @@ function ProjectMap({
         </button>
       )}
       {/* Over the centre button and the scale while open; a notice, later, still above it.
-          Keyed by the stack: another stack is a new panel, and its title gets the focus. */}
-      {openKey !== null && openSites.length >= 2 && (
-        <StackPanel key={openKey} panelRef={panelRef} sites={openSites} onOpenSite={handleStackRow} onClose={closePanel} />
+          Keyed by the stack and the generation: another stack is a new panel, and its title gets
+          the focus. Sliding down (slice F5-4), the same instance with its last sites, no ref. */}
+      {shownStackKey !== null ? (
+        <StackPanel
+          key={`${shownStackKey}#${panelMotion.generation}`}
+          panelRef={panelRef}
+          sites={openSites}
+          onOpenSite={handleStackRow}
+          onClose={closePanel}
+          rise={panelMotion.rise}
+        />
+      ) : (
+        leavingStack !== null &&
+        leaving !== null && (
+          <StackPanel
+            key={`${leavingStack.key}#${leaving.generation}`}
+            sites={leavingStack.sites}
+            onOpenSite={handleStackRow}
+            onClose={closePanel}
+            closing
+            onClosed={finishLeaving}
+          />
+        )
       )}
-      {/* The same place as the stack panel; never both. Keyed by the site: another site is a
-          new panel, compact, and its title gets the focus. */}
-      {openSite !== undefined && (
+      {/* The same place as the stack panel; never both. Keyed by the site and the generation:
+          another site is a new panel, compact, and its title gets the focus. Sliding down (slice
+          F5-4), the same instance as it was, the full history included, with its last view. */}
+      {openSite !== undefined ? (
         <SitePanel
-          key={openSite.id}
+          key={`${openSite.id}#${panelMotion.generation}`}
           panelRef={sitePanelRef}
           projectId={project.id}
           site={openSite}
@@ -668,7 +769,25 @@ function ProjectMap({
           commands={commands}
           onClose={closeSitePanel}
           onRecordingChange={(on) => setRecordingSiteId(on ? openSite.id : null)}
+          rise={panelMotion.rise}
         />
+      ) : (
+        leavingSite !== null &&
+        leaving !== null && (
+          <SitePanel
+            key={`${leavingSite.id}#${leaving.generation}`}
+            projectId={project.id}
+            site={leavingSite}
+            project={project}
+            species={species}
+            local={local}
+            commands={commands}
+            onClose={closeSitePanel}
+            onRecordingChange={() => {}}
+            closing
+            onClosed={finishLeaving}
+          />
+        )
       )}
       {newSite !== null && (
         <NewSitePanel
